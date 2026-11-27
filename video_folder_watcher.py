@@ -5155,6 +5155,9 @@ def upload_pending_shorts_from_queue(max_uploads=3):
 
     # Reserve at least 2 guaranteed daily Short upload slots (3/3 when GTA VI Shorts are ready) BEFORE yielding to long-form!
     reserved_daily_floor = 3 if has_gta_ready_short else 2
+    if daily_uploaded_today >= max_daily_shorts:
+        return 0
+
     if daily_uploaded_today >= reserved_daily_floor:
         if os.path.exists(WATCH_DIR):
             for uf in os.listdir(WATCH_DIR):
@@ -5176,9 +5179,6 @@ def upload_pending_shorts_from_queue(max_uploads=3):
                             return 0
                     except Exception:
                         pass
-
-    if daily_uploaded_today >= max_daily_shorts:
-        return 0
 
     remaining_short_budget = max(0, max_daily_shorts - daily_uploaded_today)
     # Follow shorts_schedule.json's rebalanced release_date order (which already prioritizes GTA VI + round-robin variety!)
