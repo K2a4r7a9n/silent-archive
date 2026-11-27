@@ -1,0 +1,47 @@
+# The Silent Game Archive — Antigravity Workspace Directives
+
+You are operating in **The Silent Game Archive** repository: an automated 4K 60FPS / Native Mobile 120FPS gameplay archive, 5-hour Ambience soundscape, Peak Discovery Supercut, and dual-slot daily vertical Shorts production system.
+
+All code, metadata, and agent workflows MUST adhere unconditionally to [CHANNEL_PIPELINE_STANDARDS.md](CHANNEL_PIPELINE_STANDARDS.md).
+
+---
+
+## 1. Zero-Tolerance Content Directives
+
+- **Lexical Sanitation (`0%` Forbidden Terms)**: Never emit `walkthrough`, `walk-through`, or `walkthru` in titles, descriptions, tags, thumbnails, VTT subtitles, social copy, or scripts. Use `Playthrough`, `Gameplay`, `No Commentary`, `Complete Game`, `Full Movie`.
+- **Title Specificity, No Truncation & Content Chapters**:
+  - Ban generic placeholders (`Night City Quests`, `Stage Progression`, `Daily Objectives`, `Mission Progression`, `Gameplay & Story`, `Exploration & World`, etc.) and mid-word truncation.
+  - Extract ground-truth quest/boss/landmark titles via `game_vision_extractor.py` or `game_missions_db.json`.
+  - Include Mail / Alliance / League / Guild updates, code redemptions, and game patch notes in episode **chapters** and **descriptions** whenever present.
+- **AFK Journey Exclusivity & Recording Date**:
+  - Classify `ScreenRecording_...` strictly as `AFK Journey` (`Native Mobile 120FPS No Commentary`).
+  - Always preserve authentic local recording date (`Day 8`, `OCT 4`, `NOV 21`); never substitute YouTube publish date.
+- **Master Collector Poster Standard (`1920x1080`, `< 2.0 MB`, Cross-Game Isolated)**:
+  - Single ~30px `#F4F1EA` outer border, 100% painted edge-to-edge corners (0 black corner blobs), uniform `#F4F1EA` upper-left 2-line baked typography with concise 3–5 word Line-2 focal subtitle (`format_collector_poster_subtitle()`). Zero flat PIL boxes, zero Arial/Helvetica.
+  - **Rule A (`0% Forced Women`)**: No fabricated female characters on male/creature/object-only games or missions (`PlinkIdle`, `Click The Button`, `Shred Dead`, `Little Nightmares II`, `Spider-Man 2 Full Movie`).
+  - **Rule B (Combinatorial Diversity)**: Integrate authentic female characters (`AFK Journey`, `The Witcher 3`, `Cyberpunk 2077`, `Marvel Rivals`, `Grand Theft Auto VI`) into that episode's real scene across `build_baked_master_prompt()`'s `8 × 9 × 10` character/pose/outfit pools.
+  - Always auto-retry via `audit_thumbnail_integrity()` + `force_regen=True` / Variant B promotion (`video_folder_watcher.py`) and export companion 1:1, 16:9, and 9:16 cards (`thumbnail_studio.py`).
+- **3/Day Shorts Velocity, Priority Preemption & Pacing Caps**:
+  - Shorts: Strictly `30–40s` (`45s` hard ceiling), 1080x1920 full-bleed, EBU R128 linear mastered, **3/day Shorts cadence** (`17:00`, `20:30`, `23:30 UTC`) with automatic priority preemption (`rebalance_shorts_schedule()` bumps Tier-3 backlog back so Tier-1 GTA VI & Tier-2 winner series land in earliest open slots), playlist URL (`list=PL...`), pinned conversion comment, zero long-form timestamps.
+  - Long-form pacing cap: `7/day` across the 3-token `QuotaLedger` pool (`4/day` non-priority cap when GTA VI priority uploads wait).
+  - Never delete footage in `processed/` or `Unprocessed videos/` prior to **7 days post-release**.
+
+---
+
+## 2. Runtime & Engineering Invariants (Avoid Known Traps)
+
+- **Python Runtime**: Always prepend `export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"` and run `/opt/homebrew/bin/python3.11` (required by Torch, Whisper, BandIt 3-stem, and `test_pipeline_invariants.py`).
+- **FFmpeg Filter Constraint**: Local `ffmpeg` has **no `drawtext` and no `ass/subtitles`**. Render kinetic Shorts hooks (`1.8s`) and Live-Comms-only (`has_live_comms=True`) captions as 100% transparent RGBA PNGs (`thumbnail_studio` / `shorts_renderer.py`), composited with `overlay` + `fade=alpha=1` (`eof_action=pass:shortest=0`).
+- **Strict String Ban in `shorts_renderer.py`**: Never include `"drawbox"`, `"arial"`, or `"helvetica"` anywhere in `shorts_renderer.py` (even in comments or docstrings — enforced by invariant tests and `.agents/hooks.json`).
+- **Live Daemon Freshness**: `com.silentarchive.folderwatcher` runs continuously via `launchd`. Whenever watcher/pipeline `.py` files change:
+  1. Verify `python3.11 test_pipeline_invariants.py` passes **`0 FAILED`**.
+  2. Reload cleanly via `launchctl kickstart -k gui/$(id -u)/com.silentarchive.folderwatcher` and verify the new PID, `logs/watcher_heartbeat.json`, and log tail.
+- **Audio & Story-RPG Protection**: Use `copyright_music_shield.py` v3.1 (BandIt M/S+L/R streaming for long files); isolate Live-Comms vs. No-Commentary (`has_live_comms`); never launch Chrome unexpectedly from background workers (`launch_if_closed=False`).
+
+---
+
+## 3. Customizations, MCP Tools & Orchestration
+
+- **Skills (`.agents/skills/`)**: Load `pipeline-health-audit`, `safe-pipeline-upgrade`, `collector-poster-studio`, `youtube-studio-sync`, or `customizations-audit` when working in those domains.
+- **Lifecycle Hooks (`.agents/hooks.json`)**: `SessionStart` live daemon/quota/backlog briefing, `PreToolUse` 7-day deletion + YouTube live-write + lexical/font guards, `PostToolUse` fast `.py` syntax checks, and `Stop` daemon freshness reminder.
+- **Custom MCP & Subagents (`mcp_server_silent_archive.py`, `.agents/subagents.md`)**: Prefer structured `silent-archive` MCP tools (`get_daemon_health`, `run_invariant_suite`, `get_quota_status`, `run_preflight_audit`, `critique_thumbnail`, `audit_workspace_customizations`, etc.) over ad-hoc shell one-liners. Use permanent project subagent roles (`pipeline-auditor`, `studio-dom-repairer`, `thumbnail-critic`) alongside built-in `research` / `browser` / `image-generator`. Reserve `/swarm` or `run_workflow` for genuinely parallel batch work — never auto-swarm edits touching shared queues (`upload_queue/`, `shorts_schedule.json`).

@@ -1,0 +1,1049 @@
+#!/usr/bin/env python3
+"""
+Silent Game Archive — Permanent Anti-Regression Invariant Suite (`test_pipeline_invariants.py`)
+===============================================================================================
+Verifies that fixes across all 6 mission-critical subsystems NEVER regress:
+1. Lexical & YouTube API Metadata Invariants:
+   - 0% forbidden terms ('walkthrough', 'walk-through', 'walkthru') across all ready_for_upload packages & scheduled Shorts.
+   - snippet.title <= 100 chars, snippet.description <= 4,900 UTF-8 bytes, 0 '<'/'>' angle brackets, tags <= 500 chars.
+   - Multi-language localizations (`es`, `pt-BR`, `de`, `fr`, `ja`, `ko`) <= 4,900 UTF-8 bytes & 0 '<'/'>'.
+   - `is_non_retryable_youtube_upload_error` catches HttpError 400/401/403 so bad metadata NEVER burns daily upload quota.
+2. Priority & Sequential Scheduling Invariants:
+   - All unuploaded `ready_for_upload` packages have future `scheduled_time`s in strict ascending `Part N` order.
+   - `Grand Theft Auto VI` episodes occupy the earliest priority prime slots ahead of backlog series.
+   - Zero `status='unknown'` packages with valid `youtube_video_id`s.
+3. YouTube Shorts & Multi-Series Utilization Invariants:
+   - `shorts_schedule.json` has active `ready_for_upload` Shorts across multiple series with `Grand Theft Auto VI` prioritized at the front.
+   - Every ready Short MP4 exists, is vertical 9:16 (`w < h`), `15s <= dur <= 45s`, contains a playlist link, and has 0 long-form chapter lists.
+   - Every `Grand Theft Auto VI` Short carries the verified `sa_music_shield_v3` Copyright Music Shield tag.
+4. Collector Poster & Thumbnail Rule A / Rule B Invariants:
+   - All `ready_for_upload` thumbnails exist, are `1920x1080`, `< 2.0 MB`, pass `audit_thumbnail_integrity` (0 whiteout corners, 0 flat black blobs).
+   - `build_baked_master_prompt` enforces Rule A (`0%` women on Call of Duty / PlinkIdle / Clicky Islands / Shred Dead) and setting-aware Rule B on AFK Journey / GTA VI female scenes.
+5. Audio Shield & Studio Outro Invariants:
+   - All `Grand Theft Auto VI` episodes (`Parts 1..12`) have `copyright_music_shield` verified AND `voice_outro_mixed=True`.
+6. Twitter/X & TikTok Studio Invariants:
+   - `tiktok_schedule.json` prioritizes `Grand Theft Auto VI` in upcoming prime ET slots while interleaving multiple series.
+   - `social_posts.twitter` on `Grand Theft Auto VI` episodes includes an episode-specific hook (not stripped by raw URL length) and <= 280 weighted X chars.
+"""
+
+import glob
+import json
+import os
+import re
+import sys
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE_DIR)
+
+from youtube_uploader import (
+    is_non_retryable_youtube_upload_error,
+    sanitize_youtube_description,
+    sanitize_youtube_tags,
+    sanitize_youtube_title,
+)
+from subtitle_generator import build_multilang_localizations
+from shorts_manager import probe_short_file
+from thumbnail_studio import build_baked_master_prompt
+from thumbnail_critic import audit_thumbnail_integrity
+from audio_mastering import _probe_container_metadata
+
+FORBIDDEN = ("walkthrough", "walk-through", "walkthru")
+
+
+def run_all_invariant_checks() -> int:
+    failures = []
+    passed = []
+
+    def ok(msg: str):
+        passed.append(msg)
+
+    def fail(msg: str):
+        failures.append(msg)
+
+    # --- 1. Sanitizer & Non-Retryable 400 Unit Tests ---
+    giant_desc = (
+        "Grand Theft Auto VI Part 99 <Test> -> Fast Drive >>\n\n"
+        "CHAPTERS:\n"
+        + "\n".join(
+            f"{i:02d}:00 - [Open World Drive]: Cruising coastal highways through Leonida Keys and exploring side streets #{i}"
+            for i in range(45)
+        )
+        + "\n\n📂 Playlist: https://www.youtube.com/playlist?list=PLS0Rl7paVxB0\n#GTA6 #GTAVI"
+    )
+    san_d = sanitize_youtube_description(giant_desc, max_bytes=4750)
+    if len(san_d.encode("utf-8")) <= 4750 and "<" not in san_d and ">" not in san_d and "PLS0Rl7paVxB0" in san_d:
+        ok(f"Sanitizer unit check passed ({len(san_d.encode('utf-8'))} UTF-8 bytes, 0 '<'/'>', playlist preserved)")
+    else:
+        fail("sanitize_youtube_description failed byte-limit or '<'/'>' invariant!")
+
+    locs = build_multilang_localizations(
+        "Grand Theft Auto VI - Test (Part 3) | 1440p 60FPS Live Comms",
+        san_d,
+        "Grand Theft Auto VI",
+        part_num=3,
+        subtitle="Test",
+        is_mobile=False,
+        has_live_commentary=True,
+    )
+    bad_loc = [
+        lc for lc, obj in locs.items()
+        if len(obj["description"].encode("utf-8")) > 4900
+        or "<" in obj["description"]
+        or ">" in obj["description"]
+        or len(obj["title"]) > 100
+        or "Sin Comentarios" in obj["title"]
+    ]
+    if not bad_loc:
+        ok("Multilingual localizations byte-limit & Live Comms accuracy verified (6 languages)")
+    else:
+        fail(f"Localization invariant failed on languages: {bad_loc}")
+
+    if is_non_retryable_youtube_upload_error("HttpError 400 ... invalidDescription") and not is_non_retryable_youtube_upload_error("ConnectionResetError: [Errno 54]"):
+        ok("Non-retryable YouTube 400 upload circuit-breaker verified")
+    else:
+        fail("is_non_retryable_youtube_upload_error classification broken!")
+
+    # --- 2. Upload Queue Metadata, Schedule Order & GTA VI Priority ---
+    ready_pkgs = []
+    unknown_with_yt = []
+    for qp in sorted(glob.glob(os.path.join(BASE_DIR, "upload_queue", "package_*.json"))):
+        d = json.load(open(qp))
+        if not isinstance(d, dict):
+            continue
+        bn = os.path.basename(qp)
+        if d.get("youtube_video_id") and d.get("status") == "unknown":
+            unknown_with_yt.append(bn)
+        if d.get("status") == "ready_for_upload" and not d.get("youtube_video_id"):
+            ready_pkgs.append((bn, d))
+            t = str(d.get("title") or "")
+            desc = str(d.get("description") or "")
+            tags = d.get("tags") or []
+            blob_low = f"{t} {desc} {' '.join(str(x) for x in tags)}".lower()
+            for fb in FORBIDDEN:
+                if fb in blob_low:
+                    fail(f"{bn}: forbidden term '{fb}' found!")
+            if len(t) > 100 or "<" in t or ">" in t:
+                fail(f"{bn}: invalid title len={len(t)} or '<'/'>'!")
+            if len(desc.encode("utf-8")) > 4900 or "<" in desc or ">" in desc:
+                fail(f"{bn}: invalid description bytes={len(desc.encode('utf-8'))} or '<'/'>'!")
+            tp = d.get("thumbnail_path") or ""
+            if not os.path.exists(tp) or os.path.getsize(tp) >= 2097152:
+                fail(f"{bn}: missing or >2MB thumbnail ({tp})")
+            else:
+                chk_t = audit_thumbnail_integrity(
+                    tp,
+                    expected_game=d.get("game_title", ""),
+                    expected_part=d.get("part_num"),
+                    expected_subtitle=d.get("dynamic_subtitle", ""),
+                    expected_date=d.get("creation_date", ""),
+                    use_vision_llm=False,
+                )
+                if not chk_t.get("passed", True):
+                    fail(f"{bn}: thumbnail integrity failed: {chk_t.get('issues')}")
+
+    if unknown_with_yt:
+        fail(f"Found uploaded packages with status='unknown': {unknown_with_yt}")
+    else:
+        ok("Zero 'unknown'-status uploaded packages in upload_queue/")
+
+    # Check chronological schedule ordering per game + GTA VI priority (skipping standalone compilations & ambiance archives)
+    by_game_sched = {}
+    for bn, d in ready_pkgs:
+        if d.get("is_ambiance") or d.get("is_compilation"):
+            amb_sched = str(d.get("scheduled_time") or "").strip()
+            amb_title = str(d.get("title") or "")
+            if not amb_sched or "T" not in amb_sched:
+                fail(f"{bn}: compilation/ambiance ready package missing valid ISO scheduled_time ({amb_sched!r})!")
+            if any(fb in amb_title.lower() for fb in FORBIDDEN):
+                fail(f"{bn}: compilation/ambiance title contains forbidden term: {amb_title!r}")
+            continue
+        gm = d.get("game_title", "")
+        by_game_sched.setdefault(gm, []).append((int(float(d.get("part_num") or 1)), d.get("scheduled_time", ""), bn))
+    for gm, items in by_game_sched.items():
+        items.sort(key=lambda x: x[0])
+        for i in range(1, len(items)):
+            if items[i][1] <= items[i - 1][1]:
+                fail(f"Out-of-order schedule in {gm}: Part {items[i-1][0]} ({items[i-1][1]}) vs Part {items[i][0]} ({items[i][1]})")
+    if "Grand Theft Auto VI" in by_game_sched:
+        earliest_gta = min(x[1] for x in by_game_sched["Grand Theft Auto VI"])
+        earliest_other = min(
+            (x[1] for g, lst in by_game_sched.items() if g != "Grand Theft Auto VI" for x in lst),
+            default="9999",
+        )
+        if earliest_gta <= earliest_other:
+            ok(f"GTA VI long-form schedule prioritized ({earliest_gta} <= {earliest_other}) & strictly sequential across {len(by_game_sched['Grand Theft Auto VI'])} parts")
+        else:
+            fail(f"GTA VI ({earliest_gta}) is scheduled behind non-priority game ({earliest_other})!")
+
+    # --- 3. GTA VI Audio Shield & Outro Verification ---
+    for p_i in range(1, 13):
+        qp = os.path.join(BASE_DIR, "upload_queue", f"package_Grand_Theft_Auto_VI_Part_{p_i}.json")
+        if os.path.exists(qp):
+            d = json.load(open(qp))
+            if not d.get("voice_outro_mixed"):
+                fail(f"GTA VI Part {p_i} missing voice_outro_mixed=True!")
+            sh = d.get("copyright_music_shield") or {}
+            if sh.get("status") not in ("cleaned", "clean_no_music", "already_shielded"):
+                fail(f"GTA VI Part {p_i} missing copyright_music_shield!")
+            if sh.get("shield_version") != "v3":
+                fail(f"GTA VI Part {p_i} copyright_music_shield.shield_version={sh.get('shield_version')!r}, expected 'v3'!")
+            res_audit = sh.get("residual_audit") or {}
+            if int(res_audit.get("residual_windows_above_46db", -1)) != 0:
+                fail(f"GTA VI Part {p_i} residual_windows_above_46db={res_audit.get('residual_windows_above_46db')!r}, expected 0!")
+            vpath = os.path.join(BASE_DIR, "processed", "Grand_Theft_Auto_VI", f"Grand_Theft_Auto_VI_part {p_i}.mp4")
+            if os.path.exists(vpath):
+                cmt_v = _probe_container_metadata(vpath).get("comment") or ""
+                if "sa_music_shield_v3" not in cmt_v:
+                    fail(f"GTA VI Part {p_i} MP4 container missing sa_music_shield_v3 tag ({cmt_v!r})!")
+            tw = ((d.get("social_posts") or {}).get("twitter") or "").strip()
+            if len([ln for ln in tw.splitlines() if ln.strip()]) < 3:
+                fail(f"GTA VI Part {p_i} Twitter post missing dynamic hook line: {tw!r}")
+    ok("GTA VI Parts 1..12 Copyright Music Shield v3 (0 residuals), Studio Outro & Twitter hook copy verified")
+
+    import inspect
+    import copyright_music_shield as cms
+    from bandit_3stem import CHUNK_SAMPLES as B3_CHUNK_SAMPLES
+    sig_rmw = inspect.signature(cms.remove_music_in_window)
+    missing_params = [k for k in ("domain", "blend_start", "blend_end") if k not in sig_rmw.parameters]
+    if (
+        cms.SHIELD_VERSION == "v3"
+        and cms.SHIELD_COMMENT_TAG == "sa_music_shield_v3"
+        and cms.DETECT_STRIDE_SAMPLES == B3_CHUNK_SAMPLES
+        and not missing_params
+    ):
+        ok("Copyright Music Shield v3 invariants verified (zero-gap stride, M/S+L/R & edge-blend API)")
+    else:
+        fail(
+            f"Copyright Music Shield v3 unit check failed: version={cms.SHIELD_VERSION!r}, "
+            f"tag={cms.SHIELD_COMMENT_TAG!r}, stride={cms.DETECT_STRIDE_SAMPLES} vs chunk={B3_CHUNK_SAMPLES}, missing={missing_params}"
+        )
+
+    # --- 4. YouTube Shorts Queue, GTA VI Priority & Multi-Series Utilization ---
+    sh_data = json.load(open(os.path.join(BASE_DIR, "shorts_schedule.json")))
+    ready_shorts = [s for s in sh_data.get("scheduled_shorts", []) if s.get("status") == "ready_for_upload"]
+    ready_shorts.sort(key=lambda x: x.get("release_date", "9999"))
+    distinct_games = {s.get("game") for s in ready_shorts}
+    gta_ready_shorts = [s for s in ready_shorts if "grand theft auto" in str(s.get("game", "")).lower()]
+    if len(gta_ready_shorts) < 8:
+        fail(f"Expected >= 8 ready GTA VI Shorts across Parts 1..12, found {len(gta_ready_shorts)}")
+    if len(distinct_games) < 4:
+        fail(f"Shorts queue lacks multi-series variety (found only {distinct_games})")
+    if ready_shorts and "grand theft auto" not in str(ready_shorts[0].get("game", "")).lower():
+        fail(f"First ready Short is '{ready_shorts[0].get('game')}', expected Grand Theft Auto VI!")
+    for s in ready_shorts[:25]:
+        fp = os.path.join(BASE_DIR, "social_media_packages", "shorts", s.get("file", ""))
+        dur_s, w_s, h_s = probe_short_file(fp)
+        if not os.path.exists(fp) or w_s >= h_s or not (15.0 <= dur_s <= 45.5):
+            fail(f"Invalid Short file {s.get('file')}: exists={os.path.exists(fp)}, dim={w_s}x{h_s}, dur={dur_s:.1f}s")
+        desc_s = str(s.get("desc") or "")
+        if "list=" not in desc_s or any(fb in desc_s.lower() for fb in FORBIDDEN):
+            fail(f"Short {s.get('file')} missing playlist link or contains forbidden term!")
+        if "grand theft auto" in str(s.get("game", "")).lower():
+            cmt = _probe_container_metadata(fp).get("comment") or ""
+            if "sa_music_shield_v3" not in cmt:
+                fail(f"GTA VI Short {s.get('file')} missing sa_music_shield_v3 container tag ({cmt!r})!")
+    import ai_shorts_discovery
+    sig_rm_shorts = inspect.signature(ai_shorts_discovery.render_multiple_ai_discovered_shorts)
+    sig_dyn_cands = inspect.signature(ai_shorts_discovery.discover_dynamic_short_candidates)
+    max_sh_def = sig_rm_shorts.parameters["max_shorts"].default
+    max_ceil_def = sig_dyn_cands.parameters["max_ceiling"].default
+    with open(os.path.join(BASE_DIR, "video_folder_watcher.py")) as wf:
+        w_src = wf.read()
+    if max_sh_def is not None or max_ceil_def is not None or "max_shorts=2 if is_priority_launch_game" in w_src:
+        fail(
+            f"Dynamic Shorts cap regression: max_shorts={max_sh_def!r}, "
+            f"max_ceiling={max_ceil_def!r}, or hardcoded cap still present in watcher!"
+        )
+    ok(f"YouTube Shorts verified: {len(ready_shorts)} ready across {len(distinct_games)} series ({len(gta_ready_shorts)} GTA VI Shorts prioritized, round-robined, music-shielded & uncapped quality-gated engine active)")
+
+    # --- 5. Thumbnail Prompt Rule A vs Rule B Invariants ---
+    p_cod = build_baked_master_prompt("Call of Duty: Modern Warfare 4 DMZ", 30, "Casino Stronghold")
+    p_gta_club = build_baked_master_prompt("Grand Theft Auto VI", 10, "Haircut & Bar Club Night", art_director_has_female=True)
+    p_gta_solo = build_baked_master_prompt("Grand Theft Auto VI", 7, "Mysterious Tree & Forest Shootout", art_director_has_female=False)
+    if "0% Forced Women" not in p_cod:
+        fail("Rule A missing on Call of Duty prompt!")
+    if "ZERO Spider-Man rooftop ledge crouches" not in p_gta_club or "ZERO game logos" not in p_gta_club:
+        fail("Setting-aware Rule B guardrails missing on GTA VI club prompt!")
+    if "0% forced random women" not in p_gta_solo:
+        fail("Solo episode guardrail missing on GTA VI solo wilderness prompt!")
+    ok("Thumbnail Rule A & Setting-Aware Rule B prompt guardrails verified")
+
+    # --- 6. TikTok Schedule GTA VI Priority + Variety ---
+    tt_sched = json.load(open(os.path.join(BASE_DIR, "tiktok_schedule.json")))
+    tt_items = tt_sched.get("items", [])
+    tt_games = {it.get("game") for it in tt_items[:12]}
+    if not tt_items or "grand theft auto" not in str(tt_items[0].get("game", "")).lower():
+        fail(f"TikTok schedule slot #1 is '{tt_items[0].get('game') if tt_items else None}', expected Grand Theft Auto VI!")
+    elif len(tt_games) < 3:
+        fail(f"TikTok top 12 slots lack multi-game variety: {tt_games}")
+    else:
+        ok(f"TikTok 2/day schedule verified: Slot #1 is {tt_items[0].get('game')} Part {tt_items[0].get('part')} ({tt_items[0].get('scheduled_slot_et')}), rotating {len(tt_games)} games in next 12 slots")
+
+    # --- 7. Gemini Cost-Control, Spend Ledger & Deduplication Invariants ---
+    import tempfile
+    import thumbnail_studio
+    import gemini_cost_guard as gcg
+    import editorial_studio as ed_st
+    import game_vision_extractor as gve
+    import voice_intro_outro_mixer as viom
+
+    with tempfile.TemporaryDirectory(prefix="sa_cost_test_") as td_cg:
+        tmp_ledger = os.path.join(td_cg, "ledger.json")
+        orig_env = {k: os.environ.get(k) for k in ("GEMINI_DAILY_BUDGET_USD", "GEMINI_DAILY_IMAGE_CAP", "GEMINI_HOURLY_CALL_CAP")}
+        try:
+            os.environ["GEMINI_DAILY_BUDGET_USD"] = "1.00"
+            os.environ["GEMINI_DAILY_IMAGE_CAP"] = "1"
+            os.environ["GEMINI_HOURLY_CALL_CAP"] = "2"
+
+            rec_txt = gcg.record_usage(
+                "gemini-2.5-flash",
+                task="unit_test_text",
+                usage_metadata={"prompt_token_count": 10000, "candidates_token_count": 500, "thoughts_token_count": 0},
+                ledger_path=tmp_ledger,
+            )
+            if rec_txt["estimated_usd"] <= 0:
+                fail(f"Expected text call estimated_usd > 0, got {rec_txt}")
+
+            rec_img = gcg.record_usage(
+                "gemini-3.1-flash-image",
+                task="unit_test_img",
+                usage_metadata={"prompt_token_count": 500, "candidates_token_count": 0},
+                is_image=True,
+                image_count=1,
+                ledger_path=tmp_ledger,
+            )
+            if rec_img["estimated_usd"] <= 0:
+                fail(f"Expected image call estimated_usd > 0, got {rec_img}")
+
+            ok_img, r_img = gcg.check_budget_available(task="unit_test_img", is_image=True, ledger_path=tmp_ledger)
+            if ok_img:
+                fail(f"Expected daily image cap (1) to block 2nd image, got ok ({r_img})")
+
+            ok_hr, r_hr = gcg.check_budget_available(task="unit_test_hr", is_image=False, ledger_path=tmp_ledger)
+            if ok_hr:
+                fail(f"Expected hourly call cap (2) to block 3rd call, got ok ({r_hr})")
+
+            os.environ["GEMINI_HOURLY_CALL_CAP"] = "100"
+            os.environ["GEMINI_DAILY_BUDGET_USD"] = "0.05"
+            ok_usd, r_usd = gcg.check_budget_available(task="unit_test_usd", is_image=False, ledger_path=tmp_ledger)
+            if ok_usd:
+                fail(f"Expected daily USD cap ($0.05) to block call, got ok ({r_usd})")
+        finally:
+            for k, old_v in orig_env.items():
+                if old_v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old_v
+
+    if "gemini-3-pro-image" in thumbnail_studio.GEMINI_THUMB_IMAGE_MODELS or "gemini-3-pro-image-preview" in thumbnail_studio.GEMINI_THUMB_IMAGE_MODELS:
+        fail(f"Expensive Pro image models still in GEMINI_THUMB_IMAGE_MODELS: {thumbnail_studio.GEMINI_THUMB_IMAGE_MODELS}")
+    if len(thumbnail_studio.GEMINI_THUMB_IMAGE_MODELS) > 4:
+        fail(f"GEMINI_THUMB_IMAGE_MODELS too large ({len(thumbnail_studio.GEMINI_THUMB_IMAGE_MODELS)}): {thumbnail_studio.GEMINI_THUMB_IMAGE_MODELS}")
+
+    src_baked = inspect.getsource(thumbnail_studio.generate_baked_master_with_gemini)
+    if "guarded_generate_content" not in src_baked or "got_image_this_attempt" not in src_baked:
+        fail("generate_baked_master_with_gemini missing guarded_generate_content or got_image_this_attempt loop-break fix!")
+
+    if ed_st.GEMINI_EDITORIAL_VISION_MODELS[0] == "gemini-3-flash-preview":
+        fail(f"GEMINI_EDITORIAL_VISION_MODELS[0] still defaults to expensive gemini-3-flash-preview: {ed_st.GEMINI_EDITORIAL_VISION_MODELS}")
+
+    if "use_gemini_vision" not in inspect.signature(gve.extract_game_ground_truth).parameters:
+        fail("game_vision_extractor.extract_game_ground_truth missing use_gemini_vision parameter!")
+    if "cached_in_video" not in inspect.signature(viom.resolve_effective_voice_tracks).parameters:
+        fail("voice_intro_outro_mixer.resolve_effective_voice_tracks missing cached_in_video parameter!")
+
+    ok("Gemini Cost Guard, Spend Ledger, image loop-break, and duplicate-call guards verified")
+
+    # --- 8. Pipeline Efficiency, Retention & Zero-Decay Persistence Invariants ---
+    import audio_mastering as am_inv
+    import cleanup_manager as cm_inv
+    import organize_social_packages as osp_inv
+    import pipeline_state_machine as psm_inv
+    import video_editor as ve_inv
+
+    if not (
+        cm_inv.match_game_and_part("Grand_Theft_Auto_VI_part 1.mp4", "Grand Theft Auto VI - Part 1: Trailer")
+        and cm_inv.match_game_and_part("PlinkIdle_part 2.mp4", "PlinkIdle - Pegboard Cascade (Part 2)")
+        and cm_inv.match_game_and_part("Clicky_Islands_part 3.mp4", "Clicky Islands - Harbor Expansion (Part 3)")
+    ):
+        fail("cleanup_manager.match_game_and_part missing GTA VI, PlinkIdle, or Clicky Islands support!")
+
+    cm_sig = inspect.signature(cm_inv.cleanup_old_published_videos)
+    with open(os.path.join(BASE_DIR, "cleanup_manager.py")) as cmf:
+        cm_src = cmf.read()
+    if (
+        "min_interval_hours" not in cm_sig.parameters
+        or "days_threshold = max(7," not in cm_src
+        or '"split_originals"' not in cm_src
+        or '"QuotaLedger"' not in cm_src and "QuotaLedger" not in cm_src
+    ):
+        fail("cleanup_manager.py missing 7-day floor, split_originals sweep, min_interval_hours throttle, or QuotaLedger integration!")
+
+    if "RotatingFileHandler" not in w_src or "logging.FileHandler(" in w_src:
+        fail("video_folder_watcher.py missing RotatingFileHandler or still uses unrotated logging.FileHandler!")
+    if '"intro_outro_checked": True' not in w_src or "cleanup_old_published_videos(days_threshold=7" not in w_src or "test_pipeline_invariants.py" not in w_src:
+        fail("video_folder_watcher.py missing intro_outro_checked persistence, 12h retention sweep, or 24h invariant self-check!")
+
+    with open(os.path.join(BASE_DIR, "organize_social_packages.py")) as ospf:
+        osp_src = ospf.read()
+    if "os.link(" not in osp_src:
+        fail("organize_social_packages.py missing APFS os.link hardlink helper!")
+    shorts_inos = {os.stat(p).st_ino for p in glob.glob(os.path.join(BASE_DIR, "social_media_packages", "shorts", "*.mp4"))}
+    up_mp4s = glob.glob(os.path.join(BASE_DIR, "social_media_packages", "upcoming", "**", "*.mp4"), recursive=True)
+    unlinked_up = [p for p in up_mp4s if os.stat(p).st_ino not in shorts_inos]
+    if unlinked_up:
+        fail(f"Found {len(unlinked_up)} unlinked duplicate MP4(s) in upcoming/: {unlinked_up[:2]}")
+
+    with open(os.path.join(BASE_DIR, "pipeline_state_machine.py")) as psmf:
+        psm_src = psmf.read()
+    ps_path = os.path.join(BASE_DIR, "pipeline_state.json")
+    if "old_stage == new_stage" not in psm_src or (os.path.exists(ps_path) and os.path.getsize(ps_path) >= 512 * 1024):
+        fail(f"pipeline_state_machine missing self-transition guard or pipeline_state.json >= 512KB ({os.path.getsize(ps_path) if os.path.exists(ps_path) else 0} bytes)")
+
+    with open(os.path.join(BASE_DIR, "audio_mastering.py")) as amf:
+        am_src = amf.read()
+    sc_path = os.path.join(BASE_DIR, "logs", ".speech_profiles_cache.json")
+    if "_WHISPER_MODEL" not in am_src or "__alias__" not in am_src or (os.path.exists(sc_path) and os.path.getsize(sc_path) >= 5 * 1024 * 1024):
+        fail("audio_mastering.py missing _WHISPER_MODEL singleton, __alias__ dedup, or .speech_profiles_cache.json >= 5MB!")
+
+    with open(os.path.join(BASE_DIR, "editorial_studio.py")) as edf:
+        ed_src = edf.read()
+    with open(os.path.join(BASE_DIR, "video_editor.py")) as vef:
+        ve_src = vef.read()
+    if "GAME_ID_CACHE_PATH" not in ed_src or "dur <= 2880.0" not in ve_src:
+        fail("editorial_studio.py missing GAME_ID_CACHE_PATH or video_editor.py missing dur <= 2880.0 split pre-filter!")
+
+    none_pkgs = []
+    for pf in glob.glob(os.path.join(BASE_DIR, "upload_queue", "package_*.json")):
+        try:
+            pd = json.load(open(pf))
+            if pd.get("status") is None and (pd.get("youtube_video_id") or pd.get("video_id")):
+                none_pkgs.append(os.path.basename(pf))
+        except Exception:
+            pass
+    if none_pkgs:
+        fail(f"Found uploaded packages with status=None: {none_pkgs}")
+
+    ok("Pipeline Efficiency, Retention (7d+ floor), APFS Hardlinks, Log Rotation & Zero-Decay Invariants verified")
+
+    # --- 9. 5-Pillar Upgrades, Ambiance Mode, Zero-Filler Shorts & Copy Variety Invariants ---
+    import audio_mastering
+    import shorts_renderer
+    import shorts_manager
+    import video_editor as ve_mod
+    import video_folder_watcher as vfw
+    import quota_ledger as ql_mod
+
+    # 9.1 Audio mastering linear gain ceiling >= 20 dB & fast timeline LUFS probe
+    max_g_cms = float(inspect.signature(cms.master_stereo_linear_f32).parameters["max_gain_db"].default)
+    max_g_am = float(inspect.signature(audio_mastering.master_video_audio).parameters["max_gain_db"].default)
+    if max_g_cms < 20.0 or max_g_am < 20.0 or not hasattr(audio_mastering, "_measure_full_timeline_lufs_fast"):
+        fail(f"Audio mastering gain/fast-probe regression: cms={max_g_cms}, am={max_g_am}, fast_probe={hasattr(audio_mastering, '_measure_full_timeline_lufs_fast')}")
+
+    # 9.2 Zero single-pass dynamic loudnorm in Shorts renderers & pre-upload gate
+    sr_src = open(os.path.join(BASE_DIR, "shorts_renderer.py")).read()
+    up_sh_src = inspect.getsource(vfw.upload_pending_shorts_from_queue)
+    if "loudnorm=" in sr_src or "loudnorm=" in up_sh_src:
+        fail("Dynamic single-pass loudnorm= regressed into shorts_renderer.py or upload_pending_shorts_from_queue!")
+
+    # 9.3 Ultrawide aspect_wh > 2.0 crop + setsar=1 + VideoToolbox bitrate floor
+    if "aspect_wh > 2.0" not in sr_src or "setsar=1" not in sr_src or "setsar=1" not in ed_src or "6000000" not in ed_src:
+        fail("Video ultrawide crop / setsar=1 / editorial VideoToolbox 6Mbps floor missing!")
+
+    # 9.4 Ambiance Archive Mode across 6 modules
+    ts_src = open(os.path.join(BASE_DIR, "thumbnail_studio.py")).read()
+    tc_src = open(os.path.join(BASE_DIR, "thumbnail_critic.py")).read()
+    ag_src = open(os.path.join(BASE_DIR, "audit_gatekeeper.py")).read()
+    sg_src = open(os.path.join(BASE_DIR, "subtitle_generator.py")).read()
+    if (
+        not hasattr(ve_mod, "detect_ambiance_recording")
+        or "_ambience_baked_master" not in ts_src
+        or "is_amb_expect" not in tc_src
+        or "is_ambiance" not in ag_src
+        or ("is_ambiance" not in sg_src and "is_amb_loc" not in sg_src)
+        or "is_ambiance" not in w_src
+    ):
+        fail("Ambiance Archive Mode missing in one or more required pipeline modules!")
+
+    # 9.5 Story-RPG live-comms guard & subtitle filler guard
+    afk_src = open(os.path.join(BASE_DIR, "afk_mission_extractor.py")).read()
+    if (
+        not hasattr(audio_mastering, "UNAMBIGUOUS_CREATOR_PHRASES")
+        or "len(sliced_segs) >= 10" not in am_src
+        or "male character" not in afk_src.lower()
+        or "downtime" not in afk_src.lower()
+    ):
+        fail("Story-RPG live-comms guard or subtitle filler-word guard missing!")
+
+    # 9.6 Zero-filler Shorts gate (no unconditional primary render before AI candidate filtering)
+    rm_src = inspect.getsource(ai_shorts_discovery.render_multiple_ai_discovered_shorts)
+    if (
+        not hasattr(ai_shorts_discovery, "_is_window_static_camera")
+        or "render_ai_discovered_short(" in rm_src
+        or "_is_window_static_camera" not in rm_src
+    ):
+        fail("Zero-filler Shorts gate or static-camera filter regressed in ai_shorts_discovery.py!")
+
+    # 9.7 Varied Shorts copy engine unit test (style rotation, AFK date retention, 0% forbidden)
+    if not hasattr(shorts_manager, "build_varied_short_copy") or not hasattr(shorts_manager, "diversify_queued_shorts_copy"):
+        fail("shorts_manager.py missing build_varied_short_copy or diversify_queued_shorts_copy!")
+    else:
+        rec_ts, rec_ds = [], []
+        t_styles_seen, d_styles_seen = set(), set()
+        for k_i in range(6):
+            res_c = shorts_manager.build_varied_short_copy(
+                "Grand Theft Auto VI",
+                "Store Robbery Heist",
+                part_num=9,
+                quality_badge="1440p 60FPS",
+                hook_reason="Gunpoint register standoff escalates into alley pursuit.",
+                category="chase",
+                recent_title_styles=rec_ts,
+                recent_desc_styles=rec_ds,
+                seed_key=f"unit_gta_{k_i}",
+            )
+            t_styles_seen.add(res_c["title_style"])
+            d_styles_seen.add(res_c["desc_style"])
+            rec_ts = (rec_ts + [res_c["title_style"]])[-5:]
+            rec_ds = (rec_ds + [res_c["desc_style"]])[-5:]
+            if "list=" not in res_c["desc"] or "#shorts" not in res_c["title"].lower() or any(fb in (res_c["title"] + " " + res_c["desc"]).lower() for fb in FORBIDDEN):
+                fail(f"build_varied_short_copy GTA test failed hygiene: {res_c}")
+        afk_rec_ts, afk_rec_ds, afk_seen = [], [], set()
+        for k_i in range(6):
+            res_a = shorts_manager.build_varied_short_copy(
+                "AFK Journey",
+                "Dura's Trials",
+                part_num=80,
+                creation_date="NOV 17",
+                recent_title_styles=afk_rec_ts,
+                recent_desc_styles=afk_rec_ds,
+                seed_key=f"unit_afk_{k_i}",
+            )
+            afk_seen.add(res_a["title_style"])
+            afk_rec_ts = (afk_rec_ts + [res_a["title_style"]])[-5:]
+            afk_rec_ds = (afk_rec_ds + [res_a["desc_style"]])[-5:]
+            if "NOV 17" not in res_a["title"] or "#shorts" not in res_a["title"].lower():
+                fail(f"AFK varied Short dropped creation date 'NOV 17' or '#Shorts': {res_a['title']!r}")
+        if len(t_styles_seen) < 4 or len(d_styles_seen) < 4 or len(afk_seen) < 4:
+            fail(f"Varied Shorts copy lacks rotation variety: t={len(t_styles_seen)}, d={len(d_styles_seen)}, afk={len(afk_seen)}")
+
+    # 9.8 QuotaLedger shared exhaustion persistence & 0 raw remaining mutations in watcher
+    with tempfile.TemporaryDirectory() as t_qdir:
+        tmp_lpath = os.path.join(t_qdir, "quota_ledger.json")
+        tmp_ql = ql_mod.QuotaLedger(ledger_file=tmp_lpath)
+        tmp_ql.mark_quota_exhausted("token.json", reason="unit_test_quota_exceeded")
+        matched_toks = tmp_ql._matching_tokens("token.json")
+        tok_entries = tmp_ql.data.get("tokens", {})
+        if not matched_toks or any(
+            tok_entries.get(k, {}).get("remaining") != 0
+            or tok_entries.get(k, {}).get("units_used") != ql_mod.DAILY_QUOTA_LIMIT
+            or not tok_entries.get(k, {}).get("upload_exhausted")
+            for k in matched_toks
+        ):
+            fail(f"QuotaLedger.mark_quota_exhausted did not persist exhaustion across shared client tokens {matched_toks}: {tok_entries}")
+    if '["remaining"] = 0' in w_src:
+        fail("Raw ['remaining'] = 0 mutation still present in video_folder_watcher.py (must use mark_quota_exhausted)!")
+
+    # 9.9 Shorts-first upload order, daily pacing cap, stale-thumb guard, SEO tags & streaming OOM protection
+    rw_src = inspect.getsource(vfw.run_watcher_loop)
+    pos_sh_up = rw_src.find("upload_pending_shorts_from_queue")
+    pos_st_loop = rw_src.find("for _, qf, qp, pdata in staged_candidates")
+    ens_src = inspect.getsource(vfw.ensure_episode_shorts_generated)
+    if (
+        not hasattr(vfw, "_daily_longform_upload_cap_reached")
+        or "if not has_priority_longform_waiting:" in rw_src
+        or pos_sh_up < 0 or pos_st_loop < 0 or pos_sh_up > pos_st_loop
+    ):
+        fail("Shorts-first upload priority or _daily_longform_upload_cap_reached regressed in video_folder_watcher.py!")
+    if "skipped_low_energy" not in ens_src:
+        fail("ensure_episode_shorts_generated() missing 'skipped_low_energy' exclusion!")
+    if ".meta.json" not in ts_src or "_norm_sub_key" not in ts_src:
+        fail("thumbnail_studio.py missing .meta.json subtitle cache validation guard!")
+
+    from youtube_seo_tag_engine import build_youtube_tags
+    gta_sh_tags = build_youtube_tags(
+        "Grand Theft Auto VI",
+        subtitle="Gun Mods & Bank Visit",
+        part_num=18,
+        is_short=True,
+        res_label="1440p",
+        category="chase",
+    )
+    gta_sh_low = [t.lower() for t in gta_sh_tags]
+    if (
+        "1440p gaming shorts" not in gta_sh_low
+        or any("4k" in t for t in gta_sh_low)
+        or "boss fight shorts" in gta_sh_low
+        or any(t.startswith("how to complete") for t in gta_sh_low)
+    ):
+        fail(f"build_youtube_tags() Short/open-world tag regression: {gta_sh_tags}")
+
+    for k_i in range(6):
+        br_test = shorts_manager.build_varied_short_copy(
+            "Grand Theft Auto VI",
+            "[Kill Confirmed: Harbor Chase",
+            part_num=15,
+            seed_key=f"colon_bracket_{k_i}",
+        )
+        bt = br_test["title"]
+        if "[" in bt or "]" in bt or ("this " in bt.lower() and ":" in bt):
+            fail(f"build_varied_short_copy emitted awkward bracket/colon wrap: {bt!r}")
+    afk_long_c = shorts_manager.build_varied_short_copy(
+        "AFK Journey",
+        "Dethanial Elite Challenge Domination Stage 999 120FPS",
+        part_num=89,
+        creation_date="NOV 19",
+        seed_key="afk_trunc_test",
+    )
+    if "(NOV 19)" not in afk_long_c["title"] or "[120FPS]" in afk_long_c["title"] and "120FPS (" in afk_long_c["title"]:
+        fail(f"AFK varied copy truncated creation date or doubled 120FPS: {afk_long_c['title']!r}")
+
+    cms_src = open(os.path.join(BASE_DIR, "copyright_music_shield.py")).read()
+    lim_def = float(inspect.signature(cms._apply_smooth_peak_limiter).parameters["limit_lin"].default)
+    if (
+        lim_def > 0.84
+        or "_measure_chunked_lufs" not in cms_src
+        or "24 * SAMPLE_RATE" not in cms_src
+        or "_strip_music_streaming_long_file" not in cms_src
+    ):
+        fail(f"copyright_music_shield.py missing streaming OOM path, 24s Shazam cap, or limit_lin<=0.84 ({lim_def})!")
+
+    # 9.10 Alliance/Guild/League Mail, Redeem Codes & Patch Notes chapter/description/SEO invariants
+    import afk_mission_extractor as ame_mod
+    for req_tag in ("[Guild & Alliance Mail]", "[Redeem Codes]", "[Patch Notes & Game Update]"):
+        if req_tag not in afk_src:
+            fail(f"afk_mission_extractor.py missing prompt/OCR support for {req_tag}!")
+    test_chaps = [
+        "00:00 - [Daily Routine]: Esperia Opening Prep",
+        "02:10 - [Daily Routine]: Homestead Alchemy Workshop",
+        "03:10 - [Menu]: Settings & Setup",
+        "04:15 - [Redeem Codes]: Redeeming Gift Code AFK2026 - Code Redemption",
+        "07:40 - [Patch Notes & Game Update]: Version 1.3.4 Balance Patch Notes - Reading Patch Notes",
+        "11:20 - [Guild & Alliance Mail]: Clashfronts Guild Leader Strategy Mail - Reading Mail Update",
+    ]
+    san_chaps = ame_mod.sanitize_series_chapters(test_chaps, game_title="AFK Journey")
+    san_joined = "\n".join(san_chaps)
+    if (
+        "04:15" not in san_joined
+        or "07:40" not in san_joined
+        or "11:20" not in san_joined
+        or "Settings & Setup" in san_joined
+    ):
+        fail(f"sanitize_series_chapters dropped viewer-info chapters or failed to prune Settings menu: {san_chaps}")
+
+    for gm_test in ("AFK Journey", "Marvel Rivals"):
+        mb = vfw.build_episode_modes_breakdown(gm_test, san_chaps, subtitle="Tower Climb & Dream Realm")
+        icb = mb.get("info_callout_block", "")
+        if "04:15" not in icb or "07:40" not in icb or "11:20" not in icb:
+            fail(f"build_episode_modes_breakdown({gm_test!r}) missing timestamped callout bullets: {icb!r}")
+
+    info_tags = build_youtube_tags("AFK Journey", subtitle="Dream Realm Clear", chapters_text=san_joined, is_afk=True)
+    info_tags_low = [t.lower() for t in info_tags]
+    if "afk journey redeem codes" not in info_tags_low or "afk journey patch notes" not in info_tags_low:
+        fail(f"build_youtube_tags() missing Redeem Codes / Patch Notes tags when chapters present: {info_tags}")
+
+    # 9.11 High-ROI Algorithm Upgrades: Related-Video Linking, End-Screen Binge Funnel, Dynamic CTR A/B, 7s Cold-Open & Shorts 1.8s Kinetic Hook
+    import auto_comment_daemon as acd_mod
+    import ctr_watchdog as cw_mod
+    import endscreen_manager as em_mod
+    import youtube_studio_auditor as ysa_mod
+    from datetime import datetime, timezone, timedelta
+    from PIL import Image
+
+    # Upgrade 1: Shorts -> Long-Form Related Video Linking + Varied Copy Parent Extraction
+    if (
+        not hasattr(shorts_manager, "sync_shorts_to_longform_mapping")
+        or not hasattr(ysa_mod, "link_short_related_video_studio")
+        or not hasattr(ysa_mod, "sync_unlinked_shorts_related_videos")
+        or "launch_if_closed=False" not in open(os.path.join(BASE_DIR, "youtube_studio_auditor.py")).read()
+    ):
+        fail("Upgrade 1 (Shorts Related-Video linking) helpers missing or missing non-launching CDP guard!")
+    cmt_varied = acd_mod.build_comment_text(
+        "Grand Theft Auto VI - Harbor Pursuit #Shorts",
+        "dQw4w9WgXcQ",
+        description="High-speed harbor chase!\n📼 Watch the full scene in Part 14: https://youtu.be/AbCdEfGhIjK?t=425s\n📂 Playlist: https://www.youtube.com/playlist?list=PLS0Rl7paVxB0",
+    )
+    if "https://youtu.be/AbCdEfGhIjK?t=425s" not in cmt_varied:
+        fail(f"auto_comment_daemon.build_comment_text failed to extract varied parent Short URL: {cmt_varied!r}")
+
+    # Upgrade 2: End-Screen Blueprint Upsert/Sequel Sync + Both Part N Formats + Outro 12-16s Guard
+    if acd_mod._extract_episode_part_num("Grand Theft Auto VI - Vice Run (Part 14) | 1440p 60FPS No Commentary") != 14:
+        fail("auto_comment_daemon._extract_episode_part_num failed on parenthesized '(Part 14)'!")
+    if acd_mod._extract_episode_part_num("AFK Journey - Part 89: Dream Realm (NOV 19) | Native Mobile 120FPS") != 89:
+        fail("auto_comment_daemon._extract_episode_part_num failed on colon 'Part 89:'!")
+    if acd_mod._extract_episode_part_num("Grand Theft Auto VI - Harbor Pursuit (Part 14) #Shorts") is not None:
+        fail("auto_comment_daemon._extract_episode_part_num failed to exclude #Shorts!")
+    if not hasattr(vfw, "_find_previous_episode_video_id") or "max(12.0, min(16.0" not in ed_src:
+        fail("Upgrade 2 missing _find_previous_episode_video_id or editorial_studio 12-16s outro safeguard!")
+
+    with tempfile.TemporaryDirectory() as t_bpdir:
+        tmp_bp_file = os.path.join(t_bpdir, "endscreen_blueprints.json")
+        bp_p13 = em_mod.generate_endscreen_blueprint("VID_P13", "GTA VI - Run (Part 13)", 1800.0, playlist_id="PLS0Rl7paVxB0")
+        em_mod.upsert_endscreen_blueprint(bp_p13, blueprint_file=tmp_bp_file)
+        em_mod.upsert_endscreen_blueprint(bp_p13, blueprint_file=tmp_bp_file)  # idempotency
+        updated_ok = em_mod.update_blueprint_next_video("VID_P13", "VID_P14", blueprint_file=tmp_bp_file)
+        bp_loaded = json.load(open(tmp_bp_file)).get("blueprints", [])
+        if (
+            not updated_ok
+            or len(bp_loaded) != 1
+            or bp_loaded[0]["elements"][0].get("video_target") != "VID_P14"
+        ):
+            fail(f"EndScreen blueprint upsert/next_video_id sync failed: {bp_loaded}")
+
+    # Upgrade 3: CTR Watchdog Dynamic Median Baseline + Quota/Cooldown Queuing + Variant B Meta
+    now_u = datetime.now(timezone.utc)
+    syn_vids = [
+        {"id": f"v{i}", "snippet": {"title": f"Game - Part {i}: Sub", "publishedAt": (now_u - timedelta(days=4)).isoformat()}, "statistics": {"viewCount": str(40 + i * 8)}}
+        for i in range(1, 6)
+    ]
+    med_v, eff_t = cw_mod.compute_dynamic_velocity_threshold(syn_vids, now_u)
+    if med_v <= cw_mod.VELOCITY_SWAP_FLOOR or eff_t <= cw_mod.VELOCITY_SWAP_FLOOR:
+        fail(f"ctr_watchdog dynamic velocity threshold failed to scale above floor: med={med_v}, eff={eff_t}")
+    g_p, pt_p, sub_p = cw_mod._extract_game_and_part("Grand Theft Auto VI - Neon Strip (Part 16) | 1440p 60FPS")
+    cw_src = open(os.path.join(BASE_DIR, "ctr_watchdog.py")).read()
+    if (
+        g_p != "Grand Theft Auto VI"
+        or pt_p != 16
+        or "pending_thumbnail_sync" not in cw_src
+        or "upsert_pending_thumbnail_sync" not in cw_src
+        or "vb_meta_path" not in w_src
+    ):
+        fail(f"Upgrade 3 (CTR Watchdog / Variant B meta) regression: parsed={(g_p, pt_p, sub_p)}")
+
+    # Upgrade 4: 6.5-7.5s Audio-Visual Cold-Open Hook & Smooth Audio Fade
+    ve_src = open(os.path.join(BASE_DIR, "video_editor.py")).read()
+    climax_sig = inspect.signature(ve_mod.find_climax_cold_open_window)
+    def_hk = float(climax_sig.parameters["hook_duration_sec"].default)
+    if (
+        not (6.5 <= def_hk <= 7.5)
+        or not hasattr(ve_mod, "_probe_window_audio_rms_db")
+        or "afade=t=in:st=0:d=0.25" not in ve_src
+        or "if is_ambiance:" not in ve_src
+        or "if has_live_comms:" not in ve_src
+    ):
+        fail(f"Upgrade 4 (6.5-7.5s Cold-Open + audio fade + bypass guards) regression: def_hk={def_hk}")
+
+    # Upgrade 5: Shorts 1.8s Kinetic Visual Hook Overlay (Transparent RGBA, Non-Arial/Helvetica, Zero Boxes)
+    disp_font = shorts_renderer.resolve_shorts_display_font()
+    if not disp_font or "arial" in disp_font.lower() or "helvetica" in disp_font.lower():
+        fail(f"Shorts display font invalid (missing or Arial/Helvetica): {disp_font!r}")
+    if "drawbox" in sr_src or "arial" in sr_src.lower() or "helvetica" in sr_src.lower():
+        fail("Forbidden drawbox / Arial / Helvetica found in shorts_renderer.py!")
+    clean_hk = shorts_renderer.sanitize_short_hook_overlay_text("Grand Theft Auto VI: Walkthrough Harbor Siege #Shorts", game_title="Grand Theft Auto VI")
+    if "walkthrough" in clean_hk.lower() or "#" in clean_hk or not clean_hk:
+        fail(f"sanitize_short_hook_overlay_text failed hygiene: {clean_hk!r}")
+    with tempfile.TemporaryDirectory() as t_ovdir:
+        ov_png = os.path.join(t_ovdir, "hook.png")
+        res_png = shorts_renderer.render_kinetic_hook_overlay_png("HARBOR PURSUIT", ov_png)
+        if not res_png or not os.path.exists(ov_png):
+            fail("render_kinetic_hook_overlay_png failed to create RGBA overlay PNG!")
+        with Image.open(ov_png) as im_ov:
+            if im_ov.size != (1080, 240) or im_ov.mode != "RGBA":
+                fail(f"Kinetic overlay wrong size/mode: {im_ov.size} {im_ov.mode}")
+            # Corners MUST remain 100% transparent (proving zero flat PIL rectangles)
+            for cx, cy in ((0, 0), (1079, 0), (0, 239), (1079, 239)):
+                if im_ov.getpixel((cx, cy))[3] != 0:
+                    fail(f"Kinetic overlay has non-transparent corner pixel at {(cx, cy)}: {im_ov.getpixel((cx, cy))}")
+            # Alpha bounding box confirms real rendered text pixels
+            if not im_ov.getbbox():
+                fail("Kinetic overlay PNG is completely empty!")
+    asd_src = open(os.path.join(BASE_DIR, "ai_shorts_discovery.py")).read()
+    if asd_src.count("custom_hook=") < 3:
+        fail("ai_shorts_discovery.py not passing custom_hook to all render_vertical_short() call sites!")
+
+    # 9.12 Studio-Grade Agency Upgrades (Tiers 1, 2 & 3) + Permanent Standards Lock
+    import analytics_optimizer as ao_mod
+    import community_engine as ce_mod
+    import compilation_builder as cb_mod
+    import subtitle_generator as sg_mod
+    import thumbnail_studio as ts_mod
+
+    # (a) Unified Studio Growth Worker & non-launching CDP guards
+    for req_fn in (
+        "run_studio_growth_sync",
+        "apply_endscreen_blueprint_studio",
+        "sync_unapplied_endscreens_studio",
+        "pin_channel_comment_studio",
+        "sync_unpinned_channel_comments_studio",
+        "enable_thumbnail_ab_test_studio",
+        "mark_series_playlist_studio",
+    ):
+        if not hasattr(ysa_mod, req_fn):
+            fail(f"youtube_studio_auditor.py missing unified Studio growth function '{req_fn}'!")
+    if "require_cdp_running" not in inspect.signature(ce_mod.dispatch_due_community_polls).parameters:
+        fail("community_engine.dispatch_due_community_polls missing require_cdp_running safety parameter!")
+    if "run_studio_growth_sync(" not in w_src or "launch_if_closed=False" not in w_src:
+        fail("video_folder_watcher.py missing background-safe run_studio_growth_sync(launch_if_closed=False) wiring!")
+
+    # (b) Weekly Closed-Loop Analytics & Growth Feedback
+    for ao_fn in (
+        "get_retention_autopsy_curves",
+        "compute_peak_publish_hours_ny",
+        "write_channel_growth_signals_and_brief",
+        "run_weekly_analytics_if_due",
+    ):
+        if not hasattr(ao_mod, ao_fn):
+            fail(f"analytics_optimizer.py missing closed-loop growth helper '{ao_fn}'!")
+    sm_src = open(os.path.join(BASE_DIR, "shorts_manager.py")).read()
+    if "channel_growth_signals.json" not in sm_src or "channel_growth_signals.json" not in w_src or "run_weekly_analytics_if_due" not in w_src:
+        fail("Closed-loop channel_growth_signals.json / run_weekly_analytics_if_due wiring missing across shorts_manager.py / video_folder_watcher.py!")
+
+    # (c) Live-Comms Shorts Kinetic Captions (transparent RGBA, zero flat boxes, Live Comms only)
+    if not hasattr(shorts_renderer, "extract_short_whisper_caption_cues") or not hasattr(shorts_renderer, "render_kinetic_caption_cue_png"):
+        fail("shorts_renderer.py missing Live-Comms Whisper kinetic caption helpers!")
+    with tempfile.TemporaryDirectory() as t_capdir:
+        cap_png = os.path.join(t_capdir, "cap.png")
+        assert shorts_renderer.render_kinetic_caption_cue_png("CLUTCH EXFIL!", cap_png)
+        with Image.open(cap_png) as im_cap:
+            if im_cap.size != (1080, 150) or im_cap.mode != "RGBA":
+                fail(f"Kinetic caption cue wrong size/mode: {im_cap.size} {im_cap.mode}")
+            for cx, cy in ((0, 0), (1079, 0), (0, 149), (1079, 149)):
+                if im_cap.getpixel((cx, cy))[3] != 0:
+                    fail(f"Kinetic caption cue has non-transparent corner pixel at {(cx, cy)}: {im_cap.getpixel((cx, cy))}")
+            if not im_cap.getbbox():
+                fail("Kinetic caption cue PNG is completely empty!")
+    sr_src_latest = open(os.path.join(BASE_DIR, "shorts_renderer.py")).read()
+    if "drawbox" in sr_src_latest or "arial" in sr_src_latest.lower() or "helvetica" in sr_src_latest.lower():
+        fail("Forbidden drawbox / Arial / Helvetica found in shorts_renderer.py after Live-Comms caption upgrade!")
+
+    # (d) Hybrid Whisper + Chapter WebVTT Captions
+    if not hasattr(sg_mod, "generate_hybrid_vtt") or "generate_hybrid_vtt" not in w_src:
+        fail("subtitle_generator.generate_hybrid_vtt missing or un-wired in video_folder_watcher.py!")
+    with tempfile.TemporaryDirectory() as t_vttdir:
+        out_vtt = os.path.join(t_vttdir, "test_hybrid.vtt")
+        sg_mod.generate_hybrid_vtt(
+            ["00:00 - Opening Deployment", "05:30 - Harbor Ambush"],
+            out_vtt,
+            speech_segments=[
+                {"start": 12.2, "end": 15.8, "no_speech_prob": 0.1, "text": "Best walkthrough route right here"},
+                {"start": 20.0, "end": 22.0, "no_speech_prob": 0.92, "text": "noisehallucination"},
+            ],
+            is_ambiance=False,
+        )
+        vtt_txt = open(out_vtt, encoding="utf-8").read()
+        if (
+            not vtt_txt.startswith("WEBVTT")
+            or "00:00:00.000 --> 00:00:05.000" not in vtt_txt
+            or "walkthrough" in vtt_txt.lower()
+            or "Best Playthrough route right here" not in vtt_txt
+            or "noisehallucination" in vtt_txt
+        ):
+            fail(f"generate_hybrid_vtt failed hygiene/merge/non-zero duration invariants:\n{vtt_txt}")
+
+    # (e) Peak-Aware Discovery Supercuts
+    if not hasattr(cb_mod, "select_peak_supercut_window"):
+        fail("compilation_builder.py missing select_peak_supercut_window()!")
+    pk_s, pk_len = cb_mod.select_peak_supercut_window(
+        {"part": 999, "duration": 1800.0, "chapters": ["00:00 - Intro", "14:20 - Vault Heist & Chopper Escape"]},
+        "Grand Theft Auto VI",
+    )
+    if abs(pk_s - 860.0) > 1.0 or not (75.0 <= pk_len <= 150.0):
+        fail(f"select_peak_supercut_window failed chapter peak match (expected ~860.0s, got {(pk_s, pk_len)})")
+    with tempfile.TemporaryDirectory() as t_scdir:
+        sc_m = cb_mod.build_boss_action_supercut(
+            "Grand Theft Auto VI",
+            [{"part": 1, "duration": 1800, "subtitle": "Vice Port Heist"}],
+            t_scdir,
+            vol_num=1,
+        )
+        if "all bosses" in sc_m["title"].lower() or "walkthrough" in (sc_m["title"] + sc_m["description"]).lower():
+            fail(f"GTA VI discovery supercut used Boss-only framing or forbidden term: {sc_m['title']!r}")
+
+    # (f) Browse-CTR Collector Poster Word Cap & Standards Doc Lock
+    concise_sub = ts_mod.format_collector_poster_subtitle("Seaplane Run & Safehouse Repairs", "Grand Theft Auto VI")
+    verbose_sub = ts_mod.format_collector_poster_subtitle(
+        "Exploring Every Single Back Alley Shop Around Vice City Harbor District",
+        "Grand Theft Auto VI",
+    )
+    if concise_sub != "SEAPLANE RUN & SAFEHOUSE REPAIRS" or len(verbose_sub.split()) > 6:
+        fail(f"Browse-CTR Collector Poster subtitle guard failed: concise={concise_sub!r}, verbose={verbose_sub!r}")
+
+    std_doc = open(os.path.join(BASE_DIR, "CHANNEL_PIPELINE_STANDARDS.md")).read()
+    if "Studio-Grade Growth, Retention & Production Standards" not in std_doc:
+        fail("CHANNEL_PIPELINE_STANDARDS.md missing Section 9 Studio-Grade standards lock!")
+
+    # 9.13 Streaming Shield AST Name Resolution & Live Watcher Regression Locks (Nov 25)
+    import ast, builtins
+    cms_path = os.path.join(BASE_DIR, "copyright_music_shield.py")
+    cms_tree = ast.parse(open(cms_path, encoding="utf-8").read())
+    cms_top = set(dir(builtins))
+    for _n in cms_tree.body:
+        if isinstance(_n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            cms_top.add(_n.name)
+        elif isinstance(_n, ast.Import):
+            for _a in _n.names:
+                cms_top.add(_a.asname or _a.name.split(".")[0])
+        elif isinstance(_n, ast.ImportFrom):
+            for _a in _n.names:
+                cms_top.add(_a.asname or _a.name)
+        elif isinstance(_n, ast.Assign):
+            for _t in _n.targets:
+                if isinstance(_t, ast.Name):
+                    cms_top.add(_t.id)
+        elif isinstance(_n, ast.AnnAssign) and isinstance(_n.target, ast.Name):
+            cms_top.add(_n.target.id)
+    for _fn in cms_tree.body:
+        if isinstance(_fn, ast.FunctionDef) and _fn.name == "_strip_music_streaming_long_file":
+            _loc = {a.arg for a in (_fn.args.posonlyargs + _fn.args.args + _fn.args.kwonlyargs)}
+            if _fn.args.vararg:
+                _loc.add(_fn.args.vararg.arg)
+            if _fn.args.kwarg:
+                _loc.add(_fn.args.kwarg.arg)
+            _loads = []
+            for _sub in ast.walk(_fn):
+                if isinstance(_sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    _loc.add(_sub.name)
+                    if hasattr(_sub, "args"):
+                        for _a in (_sub.args.posonlyargs + _sub.args.args + _sub.args.kwonlyargs):
+                            _loc.add(_a.arg)
+                elif isinstance(_sub, (ast.Import, ast.ImportFrom)):
+                    for _a in _sub.names:
+                        _loc.add(_a.asname or _a.name.split(".")[0])
+                elif isinstance(_sub, ast.Name) and isinstance(_sub.ctx, ast.Store):
+                    _loc.add(_sub.id)
+                elif isinstance(_sub, ast.ExceptHandler) and _sub.name:
+                    _loc.add(_sub.name)
+                elif isinstance(_sub, ast.comprehension):
+                    for _t in ast.walk(_sub.target):
+                        if isinstance(_t, ast.Name):
+                            _loc.add(_t.id)
+                elif isinstance(_sub, ast.Name) and isinstance(_sub.ctx, ast.Load):
+                    _loads.append((_sub.lineno, _sub.id))
+            _undef = [(ln, nm) for ln, nm in _loads if nm not in cms_top and nm not in _loc]
+            if _undef:
+                fail(f"copyright_music_shield._strip_music_streaming_long_file has undefined symbols: {_undef}")
+
+    if "_last_gatekeeper_fail_sig" not in w_src or '"force_regen"] = True' not in w_src or "(23, 30)" not in w_src:
+        fail("video_folder_watcher.py missing Nov 25 regression locks (_last_gatekeeper_fail_sig, force_regen retry, or dual-slot 23:30 fallback)!")
+
+    # 9.14 Antigravity Customizations (.md, .agents/skills, .agents/hooks.json, .agents/subagents.md, MCP) & 3/Day Shorts Preemption
+    sm_src_p1 = open(os.path.join(BASE_DIR, "shorts_manager.py"), encoding="utf-8").read()
+    if "(20, 30)" not in sm_src_p1 or "priority_tier" not in sm_src_p1 or "_normalize_series_alias" not in sm_src_p1:
+        fail("shorts_manager.py missing 3/day (20:30 UTC) Shorts cadence or priority_tier preemption!")
+    if "max_daily_shorts = 3" not in w_src or "(20, 30)" not in w_src:
+        fail("video_folder_watcher.py missing 3/day Shorts cadence (max_daily_shorts=3 / 20:30 UTC fallback)!")
+
+    import importlib.util as _imp_util
+    _ca_script = os.path.join(BASE_DIR, ".agents", "skills", "customizations-audit", "scripts", "audit_customizations.py")
+    if not os.path.exists(_ca_script):
+        fail("Missing customizations audit script: .agents/skills/customizations-audit/scripts/audit_customizations.py")
+    else:
+        _ca_spec = _imp_util.spec_from_file_location("audit_customizations", _ca_script)
+        _ca_mod = _imp_util.module_from_spec(_ca_spec)
+        _ca_spec.loader.exec_module(_ca_mod)
+        _ca_res = _ca_mod.run_customizations_audit(base_dir=BASE_DIR, check_mcp_live=True, write_report=False)
+        if not _ca_res.get("passed"):
+            fail(f"Workspace customizations audit failed: {_ca_res.get('issues')}")
+    if "run_weekly_customizations_audit_if_due" not in w_src:
+        fail("video_folder_watcher.py missing weekly run_weekly_customizations_audit_if_due() cadence hook!")
+
+    # 9.15 Phase 2 Retention & Conversion Bundle (Opening Menu Trim, Shorts 2.5s End-CTA, Canonical Series Normalization, Supercut Auto-Queue)
+    import video_editor as ve_mod
+    if not hasattr(ve_mod, "detect_opening_menu_or_loading_trim_sec"):
+        fail("video_editor.py missing detect_opening_menu_or_loading_trim_sec()!")
+    ve_src = open(os.path.join(BASE_DIR, "video_editor.py"), encoding="utf-8").read()
+    if "detect_opening_menu_or_loading_trim_sec(" not in ve_src:
+        fail("video_editor.py smart_trim_and_excise_dead_air() not calling detect_opening_menu_or_loading_trim_sec()!")
+
+    if not hasattr(shorts_renderer, "render_short_end_cta_png"):
+        fail("shorts_renderer.py missing render_short_end_cta_png()!")
+    with tempfile.TemporaryDirectory() as t_ctadir:
+        cta_png = os.path.join(t_ctadir, "end_cta.png")
+        assert shorts_renderer.render_short_end_cta_png(cta_png, game_title="Grand Theft Auto VI")
+        with Image.open(cta_png) as im_cta:
+            if im_cta.size != (1080, 200) or im_cta.mode != "RGBA":
+                fail(f"Shorts End-CTA PNG wrong size/mode: {im_cta.size} {im_cta.mode}")
+            for cx, cy in ((0, 0), (1079, 0), (0, 199), (1079, 199)):
+                if im_cta.getpixel((cx, cy))[3] != 0:
+                    fail(f"Shorts End-CTA PNG has non-transparent corner pixel at {(cx, cy)}: {im_cta.getpixel((cx, cy))}")
+            if not im_cta.getbbox():
+                fail("Shorts End-CTA PNG is completely empty!")
+    sr_src_p2 = open(os.path.join(BASE_DIR, "shorts_renderer.py"), encoding="utf-8").read()
+    if "drawbox" in sr_src_p2 or "arial" in sr_src_p2.lower() or "helvetica" in sr_src_p2.lower():
+        fail("Forbidden drawbox / Arial / Helvetica found in shorts_renderer.py after End-CTA upgrade!")
+
+    if not hasattr(ao_mod, "extract_canonical_series_name"):
+        fail("analytics_optimizer.py missing extract_canonical_series_name()!")
+    assert ao_mod.extract_canonical_series_name("Nurigo Mall: Securing Drone Motherboard in 4K 🔥 | CoD: MW4 DMZ #Shorts") == "Call of Duty: Modern Warfare 4 DMZ"
+    assert ao_mod.extract_canonical_series_name("Call of Duty: Modern Warfare 4 DMZ - Part 30") == "Call of Duty: Modern Warfare 4 DMZ"
+    assert ao_mod.extract_canonical_series_name("Roadside Confrontation Showdown — Grand Theft Auto VI #Shorts") == "Grand Theft Auto VI"
+    assert ao_mod.extract_canonical_series_name("Vent Shaft Huggy Wuggy Pursuit in 4K 🔥 | Poppy Playtime #Shorts") == "Poppy Playtime: Chapter 1"
+    assert ao_mod.extract_canonical_series_name("AFK Stage 336 Power Push (NOV 2) ⚡ | AFK Journey #Shorts") == "AFK Journey"
+
+    if not hasattr(cb_mod, "auto_queue_peak_discovery_supercuts"):
+        fail("compilation_builder.py missing auto_queue_peak_discovery_supercuts()!")
+    sc_dry = cb_mod.auto_queue_peak_discovery_supercuts(base_dir=BASE_DIR, dry_run=True)
+    if sc_dry.get("status") != "dry_run" or "auto_queue_peak_discovery_supercuts" not in w_src:
+        fail("auto_queue_peak_discovery_supercuts dry-run or watcher wiring failed!")
+
+    # Phase 3 Studio DOM Fixes & Flagship Priority Locks
+    ysa_src = open(os.path.join(BASE_DIR, "youtube_studio_auditor.py"), encoding="utf-8").read()
+    if (
+        not hasattr(ysa_mod, "_flagship_studio_priority")
+        or ysa_mod._flagship_studio_priority("Grand Theft Auto VI") != 0
+        or ysa_mod._flagship_studio_priority("AFK Journey") <= ysa_mod._flagship_studio_priority("Call of Duty: MW4 DMZ")
+        or "ytcp-chip[role='radio']" not in ysa_src
+        or "Set as official series" not in ysa_src
+        or "endscreen_disabled_on_video" not in ysa_src
+        or "last_attempt_at" not in ysa_src
+        or "last_pin_attempt_at" not in ysa_src
+        or "last_link_attempt_at" not in ysa_src
+        or "len(pid) >= 12" not in ysa_src
+    ):
+        fail("youtube_studio_auditor.py missing flagship priority, DOM selectors, backlog rotation backoff, or len(pid) >= 12 playlist eligibility!")
+
+    import youtube_uploader as yu_mod
+    yu_src = open(os.path.join(BASE_DIR, "youtube_uploader.py"), encoding="utf-8").read()
+    if not hasattr(yu_mod, "save_oauth_token_atomic") or "fcntl" not in yu_src or "os.replace" not in yu_src:
+        fail("youtube_uploader.py missing atomic fcntl-locked save_oauth_token_atomic()!")
+
+    # 9.16 Safety, Hygiene, Storage Decoupling & Growth Pack Invariants
+    import inspect as _insp_g
+    if (
+        "emit_deduped_health_alert" not in w_src
+        or "run_periodic_health_watchdog" not in w_src
+        or "last_daily_lf_cap_log_epoch" not in w_src
+        or "_daily_lf_cap_logged = False" in w_src
+    ):
+        fail("video_folder_watcher.py missing health watchdog, deduped alerts, or 10s cap-log throttling!")
+
+    if (
+        not hasattr(ysa_mod, "audit_recent_scheduled_packages_copyright")
+        or _insp_g.signature(ysa_mod.audit_recent_scheduled_packages_copyright).parameters["launch_if_closed"].default is not False
+        or _insp_g.signature(ysa_mod.audit_uploaded_gta_packages).parameters["launch_if_closed"].default is not False
+        or "_load_future_scheduled_video_ids" not in ysa_src
+    ):
+        fail("youtube_studio_auditor.py missing generalized copyright audit, launch_if_closed=False default, or premiere-aware comment pinning!")
+
+    ao_src = open(os.path.join(BASE_DIR, "analytics_optimizer.py"), encoding="utf-8").read()
+    if not hasattr(ao_mod, "sync_homepage_channel_sections") or "Grand Theft Auto VI" not in ao_src:
+        fail("analytics_optimizer.py missing sync_homepage_channel_sections() or GTA VI trailer keywords!")
+
+    for _mdir in ("processed", "social_media_packages"):
+        _mp = os.path.join(BASE_DIR, _mdir)
+        if not os.path.isdir(_mp):
+            fail(f"Storage directory missing or broken symlink: {_mp}")
+
+    gi_path = os.path.join(BASE_DIR, ".gitignore")
+    if not os.path.exists(gi_path):
+        fail("Missing .gitignore secret & heavy-media guard!")
+    else:
+        gi_txt = open(gi_path, encoding="utf-8").read()
+        for _pat in ("token*.json", "client_secret*.json", ".env"):
+            if _pat not in gi_txt:
+                fail(f".gitignore missing critical secret exclusion: {_pat}")
+
+    ok("Section 9 verified: 5-Pillar Audio/Video, Ambiance Archive Mode, Story-RPG Comms Guard, Zero-Filler Shorts Gate, Copy Variety, Mail/Codes/Patch Notes, 5 High-ROI Algorithm Upgrades & Studio-Grade Growth/Production Lock")
+
+    print("\n" + "=" * 68)
+    print(f"SILENT ARCHIVE INVARIANT SUITE: {len(passed)} PASSED | {len(failures)} FAILED")
+    print("=" * 68)
+    for p_msg in passed:
+        print(f"  ✅ {p_msg}")
+    for f_msg in failures:
+        print(f"  ❌ {f_msg}")
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    sys.exit(run_all_invariant_checks())

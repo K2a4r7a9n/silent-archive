@@ -1,0 +1,48 @@
+{
+  "silent-archive-session-briefing": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/opt/homebrew/bin/python3.11 ./hooks/session_start_briefing.py",
+        "timeout": 10
+      }
+    ]
+  },
+  "silent-archive-pre-tool-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/python3.11 ./hooks/pre_tool_guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "silent-archive-post-py-syntax": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/python3.11 ./hooks/post_py_syntax_check.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "silent-archive-stop-daemon-freshness": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "/opt/homebrew/bin/python3.11 ./hooks/stop_daemon_freshness_check.py",
+        "timeout": 10
+      }
+    ]
+  }
+}

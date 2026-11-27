@@ -1,0 +1,797 @@
+#!/usr/bin/env python3
+import os
+import sys
+import json
+import subprocess
+
+def format_timestamp(seconds):
+    hrs = int(seconds // 3600)
+    mins = int((seconds % 3600) // 60)
+    secs = int(seconds % 60)
+    if hrs > 0:
+        return f"{hrs:02d}:{mins:02d}:{secs:02d}"
+    else:
+        return f"{mins:02d}:{secs:02d}"
+
+def find_downloaded_file(base_path):
+    for candidate in [base_path, base_path + ".mp4", base_path + ".mkv", base_path + ".webm"]:
+        if os.path.exists(candidate) and os.path.getsize(candidate) > 1000000:
+            return candidate
+    # Check directory for matching prefix
+    parent = os.path.dirname(base_path)
+    prefix = os.path.basename(base_path)
+    if os.path.exists(parent):
+        for fname in os.listdir(parent):
+            if fname.startswith(prefix) and not fname.endswith(".part") and not fname.endswith(".temp"):
+                full = os.path.join(parent, fname)
+                if os.path.getsize(full) > 1000000:
+                    return full
+    return None
+
+def download_episode_from_youtube(video_id, output_path):
+    existing = find_downloaded_file(output_path)
+    if existing:
+        print(f"Episode {video_id} already cached at: {existing}", flush=True)
+        return existing
+        
+    print(f"[YT-DLP] Downloading source episode from YouTube (ID: {video_id})...", flush=True)
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    cmd = [
+        sys.executable, "-m", "yt_dlp", "--js-runtimes", "node:/opt/homebrew/bin/node",
+        "-f", "bestvideo+bestaudio/best",
+        "--merge-output-format", "mp4",
+        "-o", output_path, url
+    ]
+    env = dict(os.environ)
+    env["PATH"] = "/opt/homebrew/bin:" + env.get("PATH", "")
+    res = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    
+    existing = find_downloaded_file(output_path)
+    if existing:
+        print(f"SUCCESS: Downloaded source episode ({os.path.getsize(existing)/(1024*1024):.2f} MB): {existing}", flush=True)
+        return existing
+    else:
+        print(f"Warning: yt-dlp download failed for video {video_id}: {res.stderr[-300:] if res.stderr else 'Unknown error'}", flush=True)
+        return None
+
+def build_compilation(game_title, parts_list, output_dir):
+    os.makedirs(output_dir, exist_ok=True)
+    comp_filename = f"compilation_{game_title}_Full_Game.mp4".replace(" ", "_")
+    comp_path = os.path.join(output_dir, comp_filename)
+    
+    print(f"\n==========================================")
+    print(f"[COMPILATION BUILDER] Creating Full Game Mega-Movie for: {game_title}")
+    print(f"==========================================")
+    
+    if os.path.exists(comp_path) and os.path.getsize(comp_path) > 10000000:
+        print(f"Master compilation video already rendered at: {comp_path} ({os.path.getsize(comp_path)/(1024*1024):.2f} MB)", flush=True)
+        # Calculate merged chapters for metadata
+        current_offset = 0
+        merged_chapters = []
+        for idx, part in enumerate(parts_list, 1):
+            dur = part.get("duration", 2400)
+            start_ts = format_timestamp(current_offset)
+            part_name = part.get("subtitle", f"Part {idx}")
+            merged_chapters.append(f"{start_ts} - Part {idx}: {part_name}")
+            current_offset += dur
+            
+        comp_title = f"{game_title} - FULL GAME Playthrough (4K 60FPS No Commentary) | Complete Movie"
+        if len(comp_title) > 100:
+            comp_title = f"{game_title} - FULL GAME Playthrough | 4K No Commentary"
+            
+        comp_desc = (
+            f"Full game playthrough of {game_title} in crisp 4K 60FPS Ultra Settings with No Commentary.\n"
+            f"This complete movie compilation includes all chapters, main story quests, side missions, and full ending.\n\n"
+            f"📍 Complete Movie Chapters & Timestamps:\n" + "\n".join(merged_chapters) + "\n\n"
+            f"🎮 Subscribe to The Silent Game Archive for daily high-quality 4K playthroughs!\n"
+            f"https://www.youtube.com/@thesilentgamearchive\n\n"
+            f"#{game_title.replace(' ', '')} #FullGame #NoCommentary #Playthrough #CompleteGame #Gaming"
+        )
+        return {
+            "game_title": game_title,
+            "is_compilation": True,
+            "title": comp_title,
+            "description": comp_desc,
+            "merged_chapters": merged_chapters,
+            "total_duration_sec": current_offset,
+            "total_duration_str": format_timestamp(current_offset),
+            "parts_included": len(parts_list),
+            "video_path": comp_path
+        }
+    
+    # Check or download episode files
+    episode_files = []
+    temp_download_dir = os.path.join(output_dir, "temp_episodes", game_title.replace(" ", "_"))
+    os.makedirs(temp_download_dir, exist_ok=True)
+    
+    for idx, p in enumerate(parts_list, 1):
+        if p.get("path") and os.path.exists(p["path"]):
+            episode_files.append(p["path"])
+        elif p.get("id"):
+            dl_path = os.path.join(temp_download_dir, f"part_{idx}_{p['id']}.mp4")
+            downloaded = download_episode_from_youtube(p["id"], dl_path)
+            if downloaded:
+                episode_files.append(downloaded)
+                
+    # Calculate merged chapter timestamps (including sub-chapters per part if available)
+    current_offset = 0
+    merged_chapters = []
+    
+    for idx, part in enumerate(parts_list, 1):
+        dur = part.get("duration", 2400)
+        start_ts = format_timestamp(current_offset)
+        part_no = part.get("part", idx)
+        part_name = part.get("subtitle", f"Part {part_no}")
+        merged_chapters.append(f"{start_ts} - Part {part_no}: {part_name}")
+        for ch in part.get("chapters", [])[1:]:
+            try:
+                raw_ts = ch.get("timestamp", "00:00")
+                segs = [int(x) for x in raw_ts.split(":")]
+                ch_sec = (segs[0] * 3600 + segs[1] * 60 + segs[2]) if len(segs) == 3 else (segs[0] * 60 + segs[1])
+                if 15 <= ch_sec < (dur - 15):
+                    merged_chapters.append(f"{format_timestamp(current_offset + ch_sec)} - {ch.get('title', 'Milestone')}")
+            except Exception:
+                pass
+        current_offset += dur
+        
+    comp_title = f"{game_title} - FULL GAME Playthrough (4K 60FPS No Commentary) | Complete Movie"
+    if len(comp_title) > 100:
+        comp_title = f"{game_title} - FULL GAME Playthrough | 4K No Commentary"
+        
+    comp_desc = (
+        f"Full game playthrough of {game_title} in crisp 4K 60FPS Ultra Settings with No Commentary.\n"
+        f"This complete movie compilation includes all chapters, main story quests, side missions, and full ending.\n\n"
+        f"📍 Complete Movie Chapters & Timestamps:\n" + "\n".join(merged_chapters) + "\n\n"
+        f"🎮 Subscribe to The Silent Game Archive for daily high-quality 4K playthroughs!\n"
+        f"https://www.youtube.com/@thesilentgamearchive\n\n"
+        f"#{game_title.replace(' ', '')} #FullGame #NoCommentary #Playthrough #CompleteGame #Gaming"
+    )
+    
+    clean_slug = game_title.replace(" ", "_").replace(":", "").replace("'", "")
+    thumb_rel = f"thumbnails/thumb_{clean_slug}_Full_Movie.jpg"
+    meta = {
+        "game_title": game_title,
+        "is_compilation": True,
+        "part_num": "Full_Movie",
+        "dynamic_subtitle": f"Complete Game Movie (Parts 1-{len(parts_list)})",
+        "title": comp_title,
+        "description": comp_desc,
+        "merged_chapters": merged_chapters,
+        "total_duration_sec": current_offset,
+        "total_duration_str": format_timestamp(current_offset),
+        "parts_included": len(parts_list),
+        "thumbnail_file": f"thumb_{clean_slug}_Full_Movie.jpg",
+        "thumbnail_path": os.path.join(os.path.dirname(os.path.abspath(__file__)), thumb_rel),
+    }
+    
+    if len(episode_files) == len(parts_list) and len(episode_files) > 0:
+        print(f"Stitching {len(episode_files)} video files using FFmpeg...", flush=True)
+        normalized_files = []
+        for idx, ef in enumerate(episode_files, 1):
+            norm_mp4 = os.path.join(temp_download_dir, f"norm_part_{idx}.mp4")
+            if os.path.exists(norm_mp4) and os.path.getsize(norm_mp4) > 1000000:
+                normalized_files.append(norm_mp4)
+            else:
+                # Fast remux to mp4 container
+                print(f"Normalizing part {idx} to MP4 container...", flush=True)
+                cmd_remux = ["ffmpeg", "-y", "-i", ef, "-c", "copy", norm_mp4]
+                r_remux = subprocess.run(cmd_remux, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if r_remux.returncode == 0 and os.path.exists(norm_mp4):
+                    normalized_files.append(norm_mp4)
+                else:
+                    # Fallback copy original file if remux fails
+                    normalized_files.append(ef)
+                    
+        concat_txt = os.path.join(output_dir, f"concat_{game_title.replace(' ', '_')}.txt")
+        with open(concat_txt, "w") as f:
+            for nf in normalized_files:
+                escaped_nf = nf.replace("'", "'\\''")
+                f.write(f"file '{escaped_nf}'\n")
+                
+        cmd = [
+            "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+            "-i", concat_txt, "-c", "copy", comp_path
+        ]
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if res.returncode != 0 or not os.path.exists(comp_path):
+            print(f"Stream copy concat failed, re-encoding master compilation MP4 with FFmpeg...", flush=True)
+            cmd_reencode = [
+                "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+                "-i", concat_txt, "-c:v", "h264_videotoolbox", "-b:v", "12M", "-c:a", "aac", "-b:a", "192k", comp_path
+            ]
+            res = subprocess.run(cmd_reencode, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            
+        if os.path.exists(comp_path) and os.path.getsize(comp_path) > 1000000:
+            print(f"SUCCESS: Rendered Full Game compilation video ({os.path.getsize(comp_path)/(1024*1024):.2f} MB): {comp_path}", flush=True)
+            meta["video_path"] = comp_path
+            try:
+                import shutil
+                shutil.rmtree(temp_download_dir, ignore_errors=True)
+            except Exception:
+                pass
+        else:
+            print(f"Note: FFmpeg concat skipped or errored; compilation metadata package ready.", flush=True)
+    else:
+        print(f"[NOTE] Episode files for all parts not found locally ({len(episode_files)}/{len(parts_list)} found). Compilation metadata package generated.", flush=True)
+        
+    meta_json = os.path.join(output_dir, f"package_{game_title}_Compilation.json".replace(" ", "_"))
+    with open(meta_json, "w") as f:
+        json.dump(meta, f, indent=2)
+        
+    print(f"Compilation package saved: {meta_json}")
+    return meta
+
+
+_PEAK_ACTION_KWS = (
+    "boss", "showdown", "heist", "chase", "ambush", "siege",
+    "climax", "finale", "elite", "shootout", "escape", "raid",
+)
+
+
+def select_peak_supercut_window(part_info: dict, game_title: str, base_dir: str = None, target_clip_sec: float = 120.0) -> tuple:
+    """
+    Selects the highest-excitement `(start_sec, clip_len)` window (`75s..150s`) for a
+    10-15 minute Discovery Supercut:
+      1. Scored `viral_score >= 8` peak timestamps from `shorts_schedule.json`
+      2. Action/Boss/Heist/Chase chapter timestamps from `part_info['chapters']`
+      3. Safe mid-episode fallback (`dur * 0.55`)
+    """
+    import re
+    dur = float(part_info.get("duration") or 1800.0)
+    clip_len = max(75.0, min(150.0, float(target_clip_sec or 120.0)))
+    if dur <= clip_len + 25.0:
+        clip_len = max(30.0, dur * 0.5)
+
+    part_no = part_info.get("part")
+    bdir = base_dir or os.path.dirname(os.path.abspath(__file__))
+
+    # Priority 1: AI-scored Shorts peak timestamp for this game + part
+    sched_p = os.path.join(bdir, "shorts_schedule.json")
+    if os.path.exists(sched_p) and part_no is not None:
+        try:
+            g_norm = re.sub(r"[^a-z0-9]", "", str(game_title or "").lower())
+            s_items = json.load(open(sched_p)).get("scheduled_shorts", [])
+            scored = []
+            for s in s_items:
+                sg = re.sub(r"[^a-z0-9]", "", str(s.get("game") or "").lower())
+                sp = int(float(s.get("part") or -1)) if s.get("part") is not None else -1
+                if sg == g_norm and sp == int(float(part_no)) and float(s.get("viral_score") or 0) >= 8:
+                    ts_p = float(s.get("parent_timestamp_sec") or 0)
+                    if ts_p >= 15.0:
+                        scored.append((float(s.get("viral_score") or 8), ts_p))
+            if scored:
+                scored.sort(reverse=True)
+                best_ts = max(15.0, min(dur - clip_len - 10.0, scored[0][1] - 15.0))
+                return round(best_ts, 2), round(clip_len, 2)
+        except Exception:
+            pass
+
+    # Priority 2: Action / Boss / Heist / Chase chapter match
+    for ch in (part_info.get("chapters") or []):
+        ch_str = ch.get("title", "") if isinstance(ch, dict) else str(ch)
+        ch_ts = None
+        if isinstance(ch, dict) and ch.get("timestamp"):
+            raw_ts = str(ch.get("timestamp"))
+        else:
+            m_t = re.match(r"^(\d{1,2}:\d{2}(?::\d{2})?)\s*[-:]\s*(.+)$", ch_str.strip())
+            if not m_t:
+                continue
+            raw_ts = m_t.group(1)
+            ch_str = m_t.group(2)
+        if any(k in ch_str.lower() for k in _PEAK_ACTION_KWS):
+            try:
+                segs = [int(x) for x in raw_ts.split(":")]
+                ch_ts = (segs[0] * 3600 + segs[1] * 60 + segs[2]) if len(segs) == 3 else (segs[0] * 60 + segs[1])
+                if 15.0 <= ch_ts < (dur - clip_len - 10.0):
+                    return round(float(ch_ts), 2), round(clip_len, 2)
+            except Exception:
+                continue
+
+    fallback_st = max(15.0, min(dur - clip_len - 10.0, dur * 0.55))
+    return round(fallback_st, 2), round(clip_len, 2)
+
+
+def build_boss_action_supercut(game_title, parts_list, output_dir, vol_num=1):
+    """
+    Extracts peak Boss, Heist & Action Showcase segments from each episode in `parts_list`
+    via `select_peak_supercut_window()` into an optimal 10-15 minute high-retention Discovery Supercut.
+    """
+    import re
+    os.makedirs(output_dir, exist_ok=True)
+    clean_slug = game_title.replace(" ", "_").replace(":", "")
+    supercut_mp4 = os.path.join(output_dir, f"supercut_{clean_slug}_Vol_{vol_num}_Bosses.mp4")
+    temp_dir = os.path.join(output_dir, "temp_supercut", f"{clean_slug}_v{vol_num}")
+    os.makedirs(temp_dir, exist_ok=True)
+
+    clip_files = []
+    supercut_chapters = []
+    cur_offset = 0
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+
+    for idx, p in enumerate(parts_list, 1):
+        vid_path = p.get("path")
+        sub = re.sub(r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b", "Playthrough", p.get("subtitle", f"Part {p.get('part', idx)} Climax Highlight"))
+        part_no = p.get("part", idx)
+
+        start_sec, clip_len = select_peak_supercut_window(p, game_title, base_dir=base_dir, target_clip_sec=120.0)
+
+        if vid_path and os.path.exists(vid_path):
+            clip_out = os.path.join(temp_dir, f"boss_clip_p{part_no}.mp4")
+            if not (os.path.exists(clip_out) and os.path.getsize(clip_out) > 500000):
+                cmd = [
+                    "ffmpeg", "-y",
+                    "-ss", f"{start_sec:.2f}",
+                    "-t", f"{clip_len:.2f}",
+                    "-i", vid_path,
+                    "-c", "copy",
+                    clip_out
+                ]
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if os.path.exists(clip_out) and os.path.getsize(clip_out) > 500000:
+                clip_files.append(clip_out)
+
+        supercut_chapters.append(f"{format_timestamp(cur_offset)} - Part {part_no}: {sub}")
+        cur_offset += int(clip_len)
+
+    if len(clip_files) >= 2 and not (os.path.exists(supercut_mp4) and os.path.getsize(supercut_mp4) > 2000000):
+        concat_file = os.path.join(temp_dir, "concat_supercut.txt")
+        with open(concat_file, "w") as cf:
+            for cpath in clip_files:
+                esc = cpath.replace("'", "'\\''")
+                cf.write(f"file '{esc}'\n")
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_file, "-c", "copy", supercut_mp4],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+
+    gt_low = game_title.lower()
+    is_mob = "afk journey" in gt_low
+    is_open_world = any(k in gt_low for k in ("grand theft auto", "gta", "cyberpunk"))
+    fmt_tag = "Native Mobile 120FPS No Commentary" if is_mob else "4K 60FPS No Commentary"
+    if is_open_world:
+        sc_title = f"{game_title} - Best Chaos, Heists & Climax Moments (Vol. {vol_num}) | {fmt_tag}"[:100]
+        sc_desc_lead = f"Best Chaos, Heists, Missions & Climax Highlights from {game_title} (Volume {vol_num}) in {fmt_tag}."
+        sc_tags_line = f"#{game_title.replace(' ', '').replace(':', '')} #Highlights #Heists #NoCommentary #Playthrough"
+    else:
+        sc_title = f"{game_title} - All Bosses & Elite Showdowns (Vol. {vol_num}) | {fmt_tag}"[:100]
+        sc_desc_lead = f"All Bosses, Arena Showdowns & Climax Encounters from {game_title} (Volume {vol_num}) in {fmt_tag}."
+        sc_tags_line = f"#{game_title.replace(' ', '').replace(':', '')} #BossFights #NoCommentary #Playthrough"
+
+    sc_title = re.sub(r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b", "Playthrough", sc_title)
+    sc_desc = re.sub(
+        r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b",
+        "Playthrough",
+        (
+            f"{sc_desc_lead}\n\n"
+            f"📍 Highlight & Encounter Timestamps:\n" + "\n".join(supercut_chapters) + "\n\n"
+            f"🔔 Subscribe to The Silent Game Archive: https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1\n\n"
+            f"{sc_tags_line}"
+        ),
+    )
+    sc_meta = {
+        "game_title": game_title,
+        "is_compilation": True,
+        "is_boss_supercut": True,
+        "volume_num": vol_num,
+        "title": sc_title,
+        "description": sc_desc,
+        "merged_chapters": supercut_chapters,
+        "total_duration_sec": cur_offset,
+        "video_path": supercut_mp4 if os.path.exists(supercut_mp4) else None
+    }
+    meta_out = os.path.join(output_dir, f"package_{clean_slug}_Boss_Supercut_Vol_{vol_num}.json")
+    with open(meta_out, "w") as f:
+        json.dump(sc_meta, f, indent=2)
+    return sc_meta
+
+
+SERIES_MILESTONE_THRESHOLDS = {
+    "poppy playtime": 2,
+    "call of duty: modern warfare 4": 3,
+}
+
+
+def check_and_stage_milestone_compilation(game_title, part_num, base_dir, playlist_id="", milestone_parts=4, logger=None):
+    """
+    Automatically checks if a PC/Console story series has completed a milestone block:
+    - Poppy Playtime chapters: every 2 parts (Complete Chapter Movie)
+    - Call of Duty Campaign acts: every 3 parts (Complete Act Movie)
+    - Standard PC/Console series: every 4 parts (Vol. 1, Vol. 2, Vol. 3)
+    - Excludes AFK Journey (since daily date-specific mobile progression is better served as daily episodes)
+      and Multiplayer/DMZ modes.
+    If all local episode files exist in `processed/{Game_Slug}/`, losslessly stitches
+    those episodes into a Full Movie / Arc Compilation + Boss Action Supercut.
+    """
+    if not game_title:
+        return None
+    try:
+        p_int = int(float(part_num))
+    except Exception:
+        return None
+
+    gt_low = game_title.lower()
+    if "multiplayer" in gt_low or "dmz" in gt_low or "afk journey" in gt_low:
+        return None
+    effective_milestone = milestone_parts
+    for k, thresh in SERIES_MILESTONE_THRESHOLDS.items():
+        if k in gt_low:
+            effective_milestone = thresh
+            break
+
+    if p_int < effective_milestone or (p_int % effective_milestone) != 0:
+        return None
+
+    start_part = p_int - effective_milestone + 1
+    vol_num = p_int // effective_milestone
+    clean_slug = game_title.replace(" ", "_").replace(":", "")
+    proc_dir = os.path.join(base_dir, "processed", clean_slug)
+    queue_dir = os.path.join(base_dir, "upload_queue")
+    if not os.path.exists(proc_dir):
+        return None
+
+    parts_list = []
+    for p_idx in range(start_part, p_int + 1):
+        # Locate processed video file for p_idx
+        found_vid = None
+        for f in sorted(os.listdir(proc_dir)):
+            if f.startswith(".") or not f.lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
+                continue
+            import re
+            m = re.search(r"part[_\s]*(\d+)", f, re.I)
+            if m and int(m.group(1)) == p_idx:
+                found_vid = os.path.join(proc_dir, f)
+                break
+        if not found_vid or not os.path.exists(found_vid):
+            return None
+
+        # Probe duration and read subtitle + chapters from upload_queue package if available
+        dur = 1800.0
+        try:
+            res = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", found_vid],
+                capture_output=True, text=True, timeout=10
+            )
+            dur = float(res.stdout.strip())
+        except Exception:
+            pass
+
+        sub = f"Part {p_idx} Campaign"
+        ep_chapters = []
+        pkg_cand = os.path.join(queue_dir, f"package_{clean_slug}_Part_{p_idx}.json")
+        if os.path.exists(pkg_cand):
+            try:
+                with open(pkg_cand) as pf:
+                    pdata = json.load(pf)
+                sub = pdata.get("dynamic_subtitle") or sub
+                ep_chapters = pdata.get("chapters") or []
+            except Exception:
+                pass
+
+        parts_list.append({
+            "part": p_idx,
+            "duration": dur,
+            "subtitle": sub,
+            "chapters": ep_chapters,
+            "path": found_vid
+        })
+
+    if len(parts_list) < effective_milestone:
+        return None
+
+    msg = f"🎬 [AUTO COMPILATION ENGINE] Milestone Part {p_int} (Vol. {vol_num}) reached for {game_title}! Building Parts {start_part}-{p_int} Full Movie + Boss Supercut..."
+    if logger:
+        logger.info(msg)
+    else:
+        print(msg)
+
+    comp_meta = build_compilation(game_title, parts_list, proc_dir)
+    try:
+        build_boss_action_supercut(game_title, parts_list, proc_dir, vol_num=vol_num)
+    except Exception as sc_err:
+        print(f"[SUPERCUT NOTE] {sc_err}")
+    return comp_meta
+
+
+def _resolve_series_processed_dir(game_title: str, base_dir: str) -> str:
+    """Resolve `processed/<SeriesDir>` matching either clean slug or normalized alphanumeric comparison."""
+    import re as _re
+    proc_root = os.path.join(base_dir, "processed")
+    if not os.path.isdir(proc_root):
+        return ""
+    direct = os.path.join(proc_root, game_title.replace(" ", "_").replace(":", ""))
+    if os.path.isdir(direct):
+        return direct
+    target_norm = _re.sub(r"[^a-z0-9]", "", str(game_title or "").lower())
+    for entry in sorted(os.listdir(proc_root)):
+        ep = os.path.join(proc_root, entry)
+        if os.path.isdir(ep) and _re.sub(r"[^a-z0-9]", "", entry.lower()) == target_norm:
+            return ep
+    return ""
+
+
+def auto_queue_peak_discovery_supercuts(
+    base_dir: str = None,
+    max_supercuts: int = 1,
+    min_parts: int = 4,
+    dry_run: bool = False,
+) -> dict:
+    """
+    Auto-queues 10-15 minute Peak Discovery Supercuts (`build_boss_action_supercut`) for top-performing
+    closed-loop winner series (`Grand Theft Auto VI` first, then `winner_series` in `channel_growth_signals.json`,
+    excluding daily-dated `AFK Journey`) whenever >= `min_parts` local episodes exist for an unbuilt volume.
+    """
+    import glob as _glob
+    import re as _re
+
+    bdir = base_dir or os.path.dirname(os.path.abspath(__file__))
+    q_dir = os.path.join(bdir, "upload_queue")
+    sig_path = os.path.join(bdir, "channel_growth_signals.json")
+
+    priority_series = ["Grand Theft Auto VI"]
+    if os.path.exists(sig_path):
+        try:
+            sig_d = json.load(open(sig_path))
+            for ws in sig_d.get("winner_series", []):
+                if ws and ws not in priority_series:
+                    priority_series.append(ws)
+        except Exception:
+            pass
+
+    # Map existing episode packages for rich subtitles/chapters
+    pkg_files = (
+        _glob.glob(os.path.join(q_dir, "package_*.json"))
+        + _glob.glob(os.path.join(q_dir, "processed", "**", "package_*.json"), recursive=True)
+    )
+    meta_by_vid = {}
+    for pf in pkg_files:
+        try:
+            pd = json.load(open(pf))
+            vp = pd.get("video_path") or ""
+            if vp:
+                meta_by_vid[os.path.basename(vp)] = pd
+        except Exception:
+            pass
+
+    existing_supercut_pkgs = set()
+    for pf in pkg_files:
+        bn = os.path.basename(pf)
+        if "Boss_Supercut_Vol_" in bn:
+            existing_supercut_pkgs.add(bn)
+
+    eligible_candidates = []
+    queued = []
+
+    for game_title in priority_series:
+        gt_low = game_title.lower()
+        if "afk journey" in gt_low or "multiplayer" in gt_low:
+            continue
+        pdir = _resolve_series_processed_dir(game_title, bdir)
+        if not pdir:
+            continue
+
+        ep_items = []
+        for fn in sorted(os.listdir(pdir)):
+            if fn.startswith(".") or not fn.lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
+                continue
+            fl = fn.lower()
+            if "compilation" in fl or "supercut" in fl or "ambience" in fl or "short_" in fl:
+                continue
+            fp = os.path.join(pdir, fn)
+            if os.path.getsize(fp) < 50 * 1024 * 1024:
+                continue
+            m_pt = _re.search(r"part[_\s]*(\d+)", fn, _re.I)
+            pt_no = int(m_pt.group(1)) if m_pt else (len(ep_items) + 1)
+            pd = meta_by_vid.get(fn) or {}
+            ep_items.append({
+                "part": int(float(pd.get("part_num") or pt_no)),
+                "duration": float(pd.get("duration") or 1800.0),
+                "subtitle": pd.get("dynamic_subtitle") or f"Part {pt_no} Action Highlight",
+                "chapters": pd.get("chapters") or [],
+                "path": fp,
+            })
+
+        ep_items.sort(key=lambda x: x["part"])
+        total_vols = len(ep_items) // int(min_parts)
+        for v_idx in range(1, total_vols + 1):
+            clean_slug = game_title.replace(" ", "_").replace(":", "")
+            pkg_name = f"package_{clean_slug}_Boss_Supercut_Vol_{v_idx}.json"
+            if pkg_name in existing_supercut_pkgs:
+                continue
+            chunk = ep_items[(v_idx - 1) * int(min_parts): v_idx * int(min_parts)]
+            eligible_candidates.append({
+                "game_title": game_title,
+                "volume_num": v_idx,
+                "parts": [c["part"] for c in chunk],
+                "pkg_name": pkg_name,
+            })
+            if not dry_run and len(queued) < int(max_supercuts):
+                sc_meta = build_boss_action_supercut(game_title, chunk, q_dir, vol_num=v_idx)
+                sc_pkg_path = os.path.join(q_dir, pkg_name)
+                if sc_meta.get("video_path") and os.path.exists(sc_pkg_path):
+                    try:
+                        sc_d = json.load(open(sc_pkg_path))
+                        sc_d["status"] = "awaiting_complete_package"
+                        sc_d["part_num"] = f"Boss_Supercut_Vol_{v_idx}"
+                        with open(sc_pkg_path, "w") as fw:
+                            json.dump(sc_d, fw, indent=2)
+                        _complete_supercut_package(sc_pkg_path, bdir)
+                    except Exception:
+                        pass
+                queued.append({"game_title": game_title, "volume_num": v_idx, "pkg_name": pkg_name, "video_path": sc_meta.get("video_path")})
+                existing_supercut_pkgs.add(pkg_name)
+            break
+
+    return {
+        "status": "dry_run" if dry_run else ("queued" if queued else "none_eligible"),
+        "eligible_candidates": eligible_candidates,
+        "queued": queued,
+    }
+
+
+def _complete_supercut_package(pkg_path: str, base_dir: str = None) -> dict:
+    """
+    Completes a staged Peak Discovery Supercut package into a Gatekeeper-verified `ready_for_upload`
+    release: ensures Copyright Music Shield v3, Collector Poster 16:9 + Variant B (<2MB),
+    chapters, SEO tags, playlist ID, and conflict-free schedule slot (`18:00 UTC` / 1:00 PM EST).
+    """
+    import glob as _glob
+    from datetime import datetime, timedelta, timezone
+
+    bdir = base_dir or os.path.dirname(os.path.abspath(__file__))
+    with open(pkg_path, "r") as pf:
+        pkg = json.load(pf)
+
+    game_title = pkg.get("game_title") or "Grand Theft Auto VI"
+    vol_num = int(pkg.get("volume_num") or 1)
+    part_num = pkg.get("part_num") or f"Boss_Supercut_Vol_{vol_num}"
+    video_path = pkg.get("video_path")
+    if not video_path or not os.path.exists(video_path):
+        return {"passed": False, "error": f"Missing supercut video: {video_path}"}
+
+    clean_slug = game_title.replace(" ", "_").replace(":", "")
+    pkg["dynamic_subtitle"] = pkg.get("dynamic_subtitle") or f"Chaos, Heists & Climax Vol. {vol_num}"
+    if not pkg.get("chapters") and pkg.get("merged_chapters"):
+        pkg["chapters"] = list(pkg["merged_chapters"])
+
+    if not pkg.get("playlist_id"):
+        try:
+            from auto_comment_daemon import get_playlist_for_game
+            pl_id, _ = get_playlist_for_game(game_title)
+            if pl_id:
+                pkg["playlist_id"] = pl_id
+        except Exception:
+            pass
+
+    if not pkg.get("tags"):
+        try:
+            from youtube_seo_tag_engine import build_youtube_tags
+            pkg["tags"] = build_youtube_tags(
+                game_title=game_title,
+                subtitle=pkg["dynamic_subtitle"],
+                part_num=vol_num,
+                is_short=False,
+            )
+        except Exception:
+            pass
+
+    # Copyright Music Shield v3 (required for GTA VI)
+    try:
+        from copyright_music_shield import SHIELD_COMMENT_TAG, strip_copyrighted_music_from_video
+        from audio_mastering import _probe_container_metadata
+        cmt = (_probe_container_metadata(video_path).get("comment") or "")
+        if SHIELD_COMMENT_TAG not in cmt or not pkg.get("copyright_music_shield"):
+            sh_res = strip_copyrighted_music_from_video(video_path, game_title=game_title, in_place=True, force=False)
+            pkg["copyright_music_shield"] = sh_res
+    except Exception as sh_e:
+        print(f"[SUPERCUT SHIELD NOTE] {sh_e}")
+
+    # Collect keyframes from existing series watcher_keyframes or sample from video_path
+    kf_paths = []
+    kf_dir = os.path.join(bdir, "logs", "watcher_keyframes")
+    if os.path.isdir(kf_dir):
+        kf_paths = sorted(_glob.glob(os.path.join(kf_dir, f"{clean_slug}_*", "frame_*.jpg")))[:6]
+    if not kf_paths:
+        tmp_kf_dir = os.path.join(bdir, "thumbnails", f"temp_supercut_kf_{clean_slug}_v{vol_num}")
+        os.makedirs(tmp_kf_dir, exist_ok=True)
+        for idx_k, ts_k in enumerate((30, 120, 240, 360)):
+            out_k = os.path.join(tmp_kf_dir, f"kf_{idx_k}.jpg")
+            subprocess.run(
+                ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", str(ts_k), "-i", video_path, "-frames:v", "1", out_k],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+            )
+            if os.path.exists(out_k) and os.path.getsize(out_k) > 10000:
+                kf_paths.append(out_k)
+
+    # Generate Collector Poster 16:9 + Variant B (<2MB, verified integrity)
+    from thumbnail_studio import compose_studio_thumbnail, export_studio_package, save_optimal_jpeg
+    from thumbnail_critic import audit_thumbnail_integrity, enforce_file_size_limit
+
+    thumb_dir = os.path.join(bdir, "thumbnails")
+    os.makedirs(thumb_dir, exist_ok=True)
+    master_out = os.path.join(thumb_dir, f"thumb_{clean_slug}_Boss_Supercut_Vol_{vol_num}.jpg")
+    vb_out = os.path.join(thumb_dir, f"thumb_variant_B_{clean_slug}_Boss_Supercut_Vol_{vol_num}.jpg")
+    t_meta = {
+        "game_title": game_title,
+        "part_num": f"Vol. {vol_num}",
+        "dynamic_subtitle": pkg["dynamic_subtitle"],
+        "is_compilation": True,
+        "is_ambiance": False,
+        "keyframes": [{"file_path": p, "aesthetic_score": 80, "is_usable": True} for p in kf_paths],
+        "chapters": pkg.get("chapters") or [],
+        "video_path": video_path,
+        "force_regen": not os.path.exists(master_out),
+    }
+    bg_primary = kf_paths[0] if kf_paths else None
+    bg_alt = kf_paths[1] if len(kf_paths) >= 2 else bg_primary
+
+    img_a = compose_studio_thumbnail(bg_primary, t_meta, variant="A")
+    studio_pkg = export_studio_package(img_a, master_out, game_title, f"Vol_{vol_num}", metadata=t_meta)
+    enforce_file_size_limit(master_out)
+    int_res = audit_thumbnail_integrity(
+        master_out,
+        expected_game=game_title,
+        expected_part=None,
+        expected_subtitle=pkg["dynamic_subtitle"],
+        use_vision_llm=False,
+    )
+    if not int_res.get("passed", True):
+        t_meta["force_regen"] = True
+        img_a = compose_studio_thumbnail(bg_primary, t_meta, variant="A")
+        studio_pkg = export_studio_package(img_a, master_out, game_title, f"Vol_{vol_num}", metadata=t_meta)
+        enforce_file_size_limit(master_out)
+
+    t_meta_b = dict(t_meta)
+    t_meta_b["force_regen"] = False
+    t_meta_b["_skip_gemini_poster_gen"] = True
+    img_b = compose_studio_thumbnail(bg_alt, t_meta_b, variant="B")
+    save_optimal_jpeg(img_b, vb_out)
+    enforce_file_size_limit(vb_out)
+
+    pkg["thumbnail_path"] = os.path.abspath(studio_pkg["master_16_9"])
+    pkg["thumbnail_variant_b"] = os.path.abspath(vb_out)
+    pkg["thumbnail_variant_b_path"] = os.path.abspath(vb_out)
+    if studio_pkg.get("community_1_1"):
+        pkg["square_card_path"] = os.path.abspath(studio_pkg["community_1_1"])
+    pkg["is_collector_poster"] = True
+
+    # Schedule strictly after all existing individual parts of the same series at >= tomorrow 18:00 UTC
+    now_utc = datetime.now(timezone.utc)
+    cand_dt = (now_utc + timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0)
+    q_dir = os.path.join(bdir, "upload_queue")
+    for fn in os.listdir(q_dir):
+        if fn.startswith(f"package_{clean_slug}_") and fn.endswith(".json"):
+            try:
+                od = json.load(open(os.path.join(q_dir, fn)))
+                o_iso = od.get("scheduled_iso") or od.get("scheduled_time")
+                if o_iso and not od.get("is_compilation") and not od.get("is_ambiance"):
+                    o_dt = datetime.fromisoformat(o_iso.replace("Z", "+00:00"))
+                    if o_dt + timedelta(hours=4) > cand_dt:
+                        cand_dt = o_dt + timedelta(hours=4)
+            except Exception:
+                pass
+    sched_iso = cand_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    pkg["scheduled_iso"] = sched_iso
+    pkg["scheduled_time"] = sched_iso
+    pkg["scheduled_date"] = sched_iso[:10]
+
+    from audit_gatekeeper import PreflightAuditGatekeeper
+    gk_res = PreflightAuditGatekeeper(pkg, base_dir=bdir).run_full_audit()
+    if gk_res.get("passed"):
+        pkg["status"] = "ready_for_upload"
+
+    tmp_p = f"{pkg_path}.tmp.{os.getpid()}"
+    with open(tmp_p, "w") as fw:
+        json.dump(pkg, fw, indent=2)
+    os.replace(tmp_p, pkg_path)
+    return {"passed": bool(gk_res.get("passed")), "status": pkg.get("status"), "scheduled_iso": sched_iso, "critical_failures": gk_res.get("critical_failures", [])}
+
+
+if __name__ == "__main__":
+    test_parts = [
+        {"duration": 2400, "subtitle": "Click the Giant Red Button", "path": None},
+        {"duration": 2600, "subtitle": "Rare Chest Farming", "path": None},
+        {"duration": 2800, "subtitle": "Final Stage & Complete Ending", "path": None}
+    ]
+    base = os.path.dirname(os.path.abspath(__file__))
+    build_compilation("Click The Button", test_parts, os.path.join(base, "upload_queue"))
+

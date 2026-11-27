@@ -1,0 +1,77 @@
+# === Secrets, OAuth & Browser Profiles (NEVER COMMIT) ===
+token*.json
+.*token*
+client_secret*.json
+credentials_registry.json
+.env
+.env.*
+.oauth_verifier*
+*secret*.json
+*oauth*.json
+twitter_token*.json
+x_oauth*.json
+tiktok_cookies*.json
+tiktok_session*.json
+.tiktok_chrome_profile/
+*.pem
+*.key
+*.bak
+
+# === Heavy Media, Models, Symlinks & Generated Artifacts ===
+/processed
+/social_media_packages
+/Unprocessed videos/
+/Voice Recordings/
+/thumbnails/
+/upload_queue/
+/logs/
+/quarantine/
+/voice_memos/
+/voice_recordings/
+/models/
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.wav
+*.mp3
+*.m4a
+*.jpg
+*.jpeg
+*.png
+*.vtt
+*.log
+*.icloud
+.DS_Store
+
+# === Volatile High-Churn Runtime State JSONs ===
+quota_ledger.json
+shorts_schedule.json
+endscreen_blueprints.json
+commented_videos.json
+tiktok_schedule.json
+tiktok_growth_ledger.json
+tiktok_publish_ledger.json
+shorts_to_longform_mapping.json
+shorts_performance_and_comments.json
+channel_playlists_studio_state.json
+community_polls_state.json
+community_schedule.json
+ctr_watchdog_state.json
+pipeline_state.json
+schedule_state.json
+uploaded_shorts.json
+youtube_metadata_cache.json
+analytics_performance_report.json
+channel_growth_signals.json
+.yt_*_cooldown.json
+.pipeline_state.json
+*.tmp.*
+*.lock
+
+# === Python / Env Caches ===
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/

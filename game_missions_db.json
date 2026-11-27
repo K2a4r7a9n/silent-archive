@@ -1,0 +1,774 @@
+{
+  "Crimson Desert": {
+    "quests": [
+      "The Weight of Legacy",
+      "The Witch of Wisdom",
+      "Bared Fangs",
+      "Highland Fortress",
+      "Liberate Fort Warspike",
+      "Find Second Volume of Manual",
+      "Find Third Volume of Manual",
+      "Phoniel Ranch Sweep",
+      "Alfonso Estate Search",
+      "Hernand Town Bounty",
+      "Shadow Over the River",
+      "Specter's Hideout",
+      "House Celeste Investigation"
+    ],
+    "bosses": [
+      "High Pass Fortification Commander",
+      "Ogre Chieftain",
+      "Corrupted Treant",
+      "Stone Gargoyle",
+      "Black Bear Alpha",
+      "Outlaw Bandit Warlord"
+    ],
+    "locations": [
+      "Pywel",
+      "Phoniel Ranch",
+      "Alfonso Estate",
+      "Hernand Town",
+      "Fort Warspike",
+      "High Pass Fortification",
+      "House Celeste"
+    ]
+  },
+  "AFK Journey": {
+    "quests": [
+      "Starfallen Trial",
+      "Doomscourge Raid",
+      "Ashen Crater Expedition",
+      "Realm of Light & Eternal Spire",
+      "Rune Artifact Unlocking",
+      "Mystic Vaults Exploration",
+      "Lightbearer Sanctum Restoration",
+      "Celestial Dragon Challenge",
+      "Dark Forest Infiltration",
+      "Vaduso Mountains Trial",
+      "Holistone Arrival",
+      "Radiant Spire & Beyond Mortality",
+      "Safekeeping & Corrupt Creature",
+      "Primal Lord & Talking Root Boss",
+      "Midnight Harvester Boss",
+      "King Croaker & Infinite Front",
+      "Novik Battle & Season Tower of Nature",
+      "Desolate Grounds & Season Tower of Will"
+    ],
+    "bosses": [
+      "Doomscourge",
+      "Celestial Dragon",
+      "Snow Stalker",
+      "Lone Gazelle",
+      "Primal Lord",
+      "Void Sentinel"
+    ],
+    "locations": [
+      "Esperia",
+      "Holistone",
+      "Vaduso Mountains",
+      "Dark Forest",
+      "Ashen Crater",
+      "Eternal Spire"
+    ]
+  },
+  "The Witcher 3: Wild Hunt": {
+    "quests": [
+      "Kaer Morhen Prologue",
+      "Lilac and Gooseberries",
+      "The Beast of White Orchard",
+      "Imperial Audience",
+      "The King of the Wolves",
+      "Family Matters",
+      "Ladies of the Wood",
+      "A Princess in Distress",
+      "Destination: Skellige",
+      "The Battle of Kaer Morhen",
+      "Hunting a Witch",
+      "Twisted Firestarter",
+      "Royal Griffin",
+      "Velen"
+    ],
+    "bosses": [
+      "Royal Griffin",
+      "Nithral",
+      "The Crones",
+      "Imlerith",
+      "Caranthir",
+      "Eredin"
+    ],
+    "locations": [
+      "Kaer Morhen",
+      "White Orchard",
+      "Velen",
+      "Novigrad",
+      "Oxenfurt",
+      "Skellige"
+    ]
+  },
+  "Two-Point Museum": {
+    "quests": [
+      "Be My Polterguest",
+      "Endless Dump",
+      "Curator Class I",
+      "Queues for Tickets",
+      "Grand Opening Milestone",
+      "Prehistoric Bone Hunt",
+      "Deep Ocean Expedition"
+    ],
+    "bosses": [],
+    "locations": [
+      "Middenbury",
+      "Passwater Cove",
+      "Blightborough"
+    ]
+  },
+  "Two-Point Hospital": {
+    "quests": [
+      "Light-Headed Diagnosis",
+      "Pandemic Cure Facility",
+      "Level 3 Hospital Rating",
+      "Deluxe Ward Expansion",
+      "Psychiatry Wing Certification"
+    ],
+    "bosses": [],
+    "locations": [
+      "Hogsport",
+      "Lower Bullocks",
+      "Flottering"
+    ]
+  },
+  "Marvel Rivals": {
+    "quests": [
+      "Tokyo 2099 Clash",
+      "Vault Convergence",
+      "Yggsgard Bifrost Defense",
+      "Spider-Islands Siege",
+      "Wakanda Intergalactic Breach"
+    ],
+    "bosses": [
+      "Galactus Prime",
+      "Doom 2099"
+    ],
+    "locations": [
+      "Tokyo 2099",
+      "Yggsgard",
+      "Spider-Islands",
+      "Wakanda"
+    ]
+  },
+  "Hell Is Us": {
+    "quests": [
+      "Monolith Valley",
+      "Calamity Combat",
+      "Hollow Entity Awakening",
+      "The Ancient Seal",
+      "Civil War Battlefield Reclamation"
+    ],
+    "bosses": [
+      "Monolith Hollow Stalker",
+      "Calamity Vanguard"
+    ],
+    "locations": [
+      "Monolith Valley",
+      "Hadean Chasm",
+      "The Forgotten Citadel"
+    ]
+  },
+  "It Takes Two": {
+    "quests": [
+      "The Shed",
+      "Vacuum Boss",
+      "The Tree",
+      "Wasp Infestation",
+      "Rose's Room",
+      "Space Station Orbit",
+      "The Clocktower",
+      "Snow Globe Village",
+      "The Garden",
+      "The Attic Symphony",
+      "Current Island"
+    ],
+    "bosses": [
+      "Towering Vacuum Cleaner",
+      "Shield-Bearing Beetle",
+      "Giant Robotic Wasp",
+      "Moon Baboon"
+    ],
+    "locations": [
+      "The Tool Shed",
+      "The Backyard Tree",
+      "Rose's Bedroom",
+      "Cuckoo Clock",
+      "Snow Globe"
+    ]
+  },
+  "Ball X Pit": {
+    "quests": [
+      "Tier Fusion & Ball Synergy",
+      "Storage Expansion & Void Chamber",
+      "Frozen Spike & Cryo Waves",
+      "High-Intensity Void Survival",
+      "Infinite Pit Convergence",
+      "Story Quest & Opening",
+      "Perk Tree & Ruins Multipliers"
+    ],
+    "bosses": [
+      "Void Sentinel",
+      "Cryo Core Titan",
+      "Overclocked Swarm"
+    ],
+    "locations": [
+      "The Void Chamber",
+      "Frozen Spike Zone",
+      "Central Pit Arena",
+      "Sub-Zero Foundry"
+    ]
+  },
+  "Click The Button": {
+    "quests": [
+      "Giant Red Button Multipliers",
+      "Chest Spawn Automation Tier 1",
+      "Rare Chest Farming Sweep",
+      "Skill Tree Multipliers Max",
+      "Secret Phase Unlock & Master Core"
+    ],
+    "bosses": [
+      "Master Core Facility",
+      "Overload Reactor"
+    ],
+    "locations": [
+      "The Button Chamber",
+      "Facility Core",
+      "The Secret Vault",
+      "Automated Control Center"
+    ]
+  },
+  "RuneScape: Dragonwilds": {
+    "quests": [
+      "Survival Awakening & Camp Setup",
+      "Crafting Table & Tool Forging",
+      "Dragonwilds Frontier Expedition",
+      "Ancient Relic Excavation",
+      "Wilderness Bastion Reclamation"
+    ],
+    "bosses": [
+      "Wilderness Behemoth",
+      "Ashen Drake"
+    ],
+    "locations": [
+      "Dragonwilds Frontier",
+      "Ashen Hollow",
+      "Ancient Stone Ruins",
+      "Frontier Outpost"
+    ]
+  },
+  "Aniimo": {
+    "quests": [
+      "Synchro-Soul Awakening",
+      "Bloomville Sanctum Infiltration",
+      "Elemental Spark Attunement",
+      "Faction Confrontation",
+      "Celestial Vale Awakening"
+    ],
+    "bosses": [
+      "Sanctum Guardian",
+      "Celestial Arbiter"
+    ],
+    "locations": [
+      "Bloomville",
+      "Spirit Sanctum",
+      "Celestial Vale",
+      "Prismatic Grove"
+    ]
+  },
+  "Cyberpunk 2077": {
+    "quests": [
+      "The Rescue & The Pickup",
+      "The Information & Konpeki Stealth",
+      "The Heist & Jackie's Ofrenda",
+      "Epistrophy: Delamain & The Gig",
+      "Shoot to Thrill & Pepe's Dilemma",
+      "Love Like Fire & Playing for Time",
+      "Automatic Love & Lizzie's Bar",
+      "The Queen of the Afterlife",
+      "Double Life & Scavenger Den",
+      "Ghost Town & Rocky Ridge",
+      "Lightning Breaks & Kang Tao AV",
+      "Life During Wartime & Hellman",
+      "The Space in Between & Kold Mirage",
+      "I Fought the Law: Peralez Case",
+      "Gimme Danger & Arasaka Recon",
+      "Arasaka Park Escape & Glen Fight",
+      "M'ap Tann P\u00e8len & Voodoo Boys",
+      "Transmission & The Blackwall"
+    ],
+    "bosses": [
+      "Royce",
+      "Sasquatch",
+      "Oda",
+      "Adam Smasher"
+    ],
+    "locations": [
+      "Watson",
+      "Afterlife",
+      "Kabuki",
+      "Westbrook",
+      "Pacifica",
+      "Badlands",
+      "Konpeki Plaza"
+    ]
+  },
+  "Pacific Drive": {
+    "quests": [
+      "Olympic Exclusion Zone & Garage",
+      "ARC Device & Impact Hammer",
+      "Sierram & The Remnant Experiment",
+      "Stabilizer Waypoints & Mid-Zone Crossing",
+      "Deep Zone Anomaly Expedition"
+    ],
+    "bosses": [
+      "Abductor Anomaly",
+      "Instability Storm",
+      "Remnant Core"
+    ],
+    "locations": [
+      "Olympic Exclusion Zone",
+      "Auto Shop Garage",
+      "Sierram Research Site",
+      "Damp Forest"
+    ]
+  },
+  "Stray": {
+    "quests": [
+      "Inside the Wall",
+      "Dead City Rooftops",
+      "The Flat & B-12 Activation",
+      "The Slums & Momo Meet",
+      "Rooftops Transceiver Setup",
+      "The Sewers Escape",
+      "Antvillage Ascent",
+      "Midtown Infiltration",
+      "Jailbreak & Sub-City Core"
+    ],
+    "bosses": [
+      "Zurk Swarm",
+      "Sentinel Drones"
+    ],
+    "locations": [
+      "Dead City",
+      "The Slums",
+      "The Sewers",
+      "Antvillage",
+      "Midtown",
+      "Control Room"
+    ]
+  },
+  "Black Myth: Wukong": {
+    "quests": [
+      "The Great Sage's Awakening",
+      "Trial of the Black Wind Mountain",
+      "The Serpent's Coil in the River of Sands",
+      "Confrontation at Guanyin's Temple",
+      "The Battle of the Yellow Wind Cave",
+      "Unraveling the Spider's Web",
+      "The Fiery Mountain's Embrace",
+      "The Golden Horn and Silver Horn's Trap",
+      "Ascension to the Dragon King's Palace",
+      "The Nine-Headed Bird's Vengeance",
+      "Black Wind King & Guanyin Temple Showdown"
+    ],
+    "bosses": [
+      "Black Wind Demon",
+      "Yellow Wind Demon",
+      "Red Boy",
+      "Lingxuzi Rat Demon",
+      "White Bone Demon",
+      "Jiutou Yuansheng Nine-Headed Bird",
+      "Bull Demon King"
+    ],
+    "locations": [
+      "Flower Fruit Mountain",
+      "Black Wind Mountain",
+      "Yellow Wind Cave",
+      "Guanyin's Temple Grounds",
+      "Pingtoushan Flat Top Mountain",
+      "Flaming Mountains",
+      "East Sea Dragon Palace"
+    ]
+  },
+  "Poppy Playtime: Chapter 1": {
+    "quests": [
+      "Make-A-Friend & Huggy Wuggy Chase",
+      "Re-entering Playtime Co.",
+      "Retrieve the Blue GrabPack Hand",
+      "Restore Central Power Grid",
+      "Access the Innovation Wing",
+      "Power Up the Make-A-Friend Machine",
+      "Craft a Cat-Bee Toy",
+      "Vent Shaft Huggy Wuggy Pursuit",
+      "Reach the Poppy Flower Door",
+      "Gift Shop"
+    ],
+    "bosses": [
+      "Huggy Wuggy",
+      "Vent Shaft Huggy Wuggy Pursuit",
+      "Catwalk Precipice Encounter"
+    ],
+    "locations": [
+      "Playtime Co. Reception Lobby",
+      "Security & GrabPack Station",
+      "Central Power Control Room",
+      "Make-A-Friend Manufacturing Bay",
+      "Ventilation Maintenance Tunnels",
+      "Upper Catwalk Network",
+      "Poppy Flower Hallway"
+    ]
+  },
+  "Call of Duty: Modern Warfare 4": {
+    "quests": [
+      "Task Force 141 Recap & Seoul Stadium Siege",
+      "Trainyard Crossing & Shipyard Infiltration",
+      "Bunker Infiltration & Missile Silo Sabotage",
+      "Mountain Cable Car & Astaroth Sniper Assault",
+      "Seoul Netshin Wolves Stadium Assault",
+      "Captain Price & Valeria Trainyard Ambush",
+      "Radar Outpost & Night Vision Recon",
+      "Seoul Stadium Siege & Recap",
+      "Trainyard & Shipyard Assault",
+      "Bunker & Missile Silo Sabotage",
+      "Mountain Cable Car & Astaroth",
+      "Helipad Meeting",
+      "Coal Map",
+      "Shipyard Containers",
+      "Mountain Ridge Sniper Overwatch",
+      "Shipyard Container Strike Team",
+      "Operation Silent Ledger Exfil",
+      "MILSIM KSK ARCTIC Class",
+      "Operation Shopping Hacks & DMZ",
+      "Team Deathmatch on Shipment",
+      "Port Spawn & Back Wall",
+      "Car Hill",
+      "Shipment Inflation & SANG 9MM",
+      "Hajin City Free Roam & Exfil",
+      "Nautical & Shipment Possession",
+      "Shipment Possession & Kill",
+      "Critical Extraction & WMD Sabotage",
+      "Ignition Point & Silent Ledger",
+      "Shipment TDM & Domination",
+      "Nurigo Mall Raid",
+      "Bunker Raid & Cheongun Village",
+      "Cheongun Village & Exfil Showdown",
+      "Special Delivery & Exfil Showdown",
+      "Shopping Hacks & Nurigo Mall Raid",
+      "Hajin River Heights",
+      "Shopping Hacks & Exfil Showdown",
+      "Shopping Hacks & Cheongun Village",
+      "Shopping Hacks & SAM Site Capture",
+      "Nurigo Mall Raid & SAM Site Capture",
+      "Compound Alpha & Nurigo Mall Raid",
+      "Shopping Hacks",
+      "WMD Sabotage & Bunker Raid",
+      "Radiation Zone Push",
+      "Highrise & Coal Drop Zone",
+      "Critical Extraction",
+      "Shipment Grind & Inflation",
+      "Ignition Point & X01 Bunker",
+      "Cheongun Village & UAV Tower Recon",
+      "Session Start & Prep",
+      "Exfil Showdown",
+      "Milestone 1",
+      "Milestone 2",
+      "Hanex Bank & Coal Domination",
+      "Operation Counterfeit & X01 Bunker",
+      "Casino Stronghold & UAV Tower Recon",
+      "Wolves Stadium & Hajin River",
+      "DMZ",
+      "Counterfeit & Critical Extraction",
+      "Silent Ledger & Nurigo Mall Raid",
+      "Special Delivery & Compound Alpha",
+      "Operation Silent Ledger",
+      "Silent Ledger & Casino Stronghold",
+      "Final Exfil Clutch",
+      "Military Compound",
+      "Gunfight & Control Streak Run",
+      "Grind & TDM Streak Run",
+      "Hajin River & Radiation Zone Push",
+      "Shipment Kill Confirmed & Gunfight",
+      "Hardpoint & Gunfight Streak Run"
+    ],
+    "bosses": [
+      "Seoul Stadium Armored Garrison",
+      "Shipyard Container Strike Team",
+      "Missile Silo Heavy Defense",
+      "Mountain Ridge Sniper Overwatch"
+    ],
+    "locations": [
+      "Task Force 141 Airfield",
+      "Netshin Wolves Stadium (Seoul)",
+      "Freight Trainyard & Container Port",
+      "Northern Bunker & Missile Complex",
+      "Alpine Cable Car Ridge"
+    ]
+  },
+  "Shred Dead": {
+    "quests": [
+      "Machine Gun & Rookie Squad Defense",
+      "Rotten Zombie Swarm & DNA Skill Tree",
+      "Rifleman 5.56 & Shotgunner Squad Unlock",
+      "Crossbowman & Rifleman 7.62 Deployment",
+      "Flamethrower Unlock & First Prestige Ascension",
+      "High-Wave Zombie Siege & Crit Speed Loadout",
+      "Elite Horde Survival & Full Squad Prestige",
+      "Max Fire-Rate Machine Gun & Grenade Barrage",
+      "Endgame Prestige Multipliers & Overrun Defense",
+      "Ultimate Zombie Apocalypse Survival",
+      "Machine Gun & Rookie Squad",
+      "Rotten Zombie Swarm & DNA Tree",
+      "Rifleman 5.56 & Shotgunner",
+      "Crossbowman & Rifleman 7.62",
+      "Flamethrower & First Prestige",
+      "Elite Horde & Max Firepower",
+      "Prestige II & Boss Onslaught"
+    ],
+    "bosses": [
+      "Rotten Zombie Mega-Horde",
+      "Mutated Bloater Wave",
+      "Armored Undead Juggernaut",
+      "Apex Zombie Overrun"
+    ],
+    "locations": [
+      "Dead Zone Parking Lot",
+      "Quarantine Highway",
+      "DNA Upgrade Lab",
+      "Survivor Barricade Outpost"
+    ]
+  },
+  "PokeBonk": {
+    "quests": [
+      "Viridian Forest Survival, Charmander to Charizard Evolution & 8,000+ KO Streak",
+      "Viridian Forest Zone 1-3 Survival & Rocket Casino Spins",
+      "Charmeleon Blast Burn & Ancient Shrine Defense",
+      "Charizard Final Form Brutal Overtime & 7,781x KO Streak",
+      "Stardust Lab Upgrades & Season 2 Lavender Tower Night",
+      "pokebonk.com YOUR ADVENTURE"
+    ],
+    "bosses": [
+      "Viridian Forest Brutal Overtime Swarm",
+      "Snorlax & Venonat Alpha Encounter",
+      "Voltorb Ambush & Arbok Horde"
+    ],
+    "locations": [
+      "Viridian Forest (Zone 1/3)",
+      "Rocket Casino Slot Machine",
+      "Ancient Forest Shrine",
+      "Stardust Research Lab"
+    ]
+  },
+  "Call of Duty: Modern Warfare 4 Multiplayer": {
+    "quests": [
+      "Nautical & Port",
+      "Hardpoint & Domination",
+      "Search and Destroy",
+      "Kill Confirmed"
+    ],
+    "bosses": [
+      "Juggernaut Recon",
+      "Chopper Gunner",
+      "VTOL Jet"
+    ],
+    "locations": [
+      "Nautical",
+      "Port Authority",
+      "Seoul",
+      "Trainyard"
+    ]
+  },
+  "Call of Duty: Modern Warfare 4 DMZ": {
+    "quests": [
+      "Weapon Case Extraction",
+      "Stronghold Raid & Exfil",
+      "Faction Mission Contract"
+    ],
+    "bosses": [
+      "The Chemist",
+      "Armored Commander",
+      "Velikan"
+    ],
+    "locations": [
+      "Exclusion Zone",
+      "Stronghold",
+      "Radiation Zone",
+      "Final Exfil"
+    ]
+  },
+  "Ant Colony: Wild Forest": {
+    "quests": [
+      "Anthill Excavation & Loader Colony",
+      "Underground Chamber Expansion",
+      "Forest Insect Raid & Queen Upgrade"
+    ],
+    "bosses": [
+      "Giant Spider",
+      "Rival Ant Queen",
+      "Armored Beetle"
+    ],
+    "locations": [
+      "Anthill Core",
+      "Wild Forest Surface",
+      "Mushroom Cavern",
+      "Brood Chamber"
+    ]
+  },
+  "Hunt Showdown 1896": {
+    "quests": [
+      "Act I: Whispers in Mammon's Gulch",
+      "Scorched Earth: The Hellborn Awakes",
+      "Dark Tribute: Blood Oath",
+      "Tide of Corruption: Sealed Fate",
+      "Ashen Path: The Smoldering Clues",
+      "Devil's Moon: Pact of the Flame",
+      "Traitor's Moon: Shadows Over Colorado",
+      "The Banishment of the Fallen",
+      "Serpent Moon: Rite of the Unseen",
+      "Brimstone Harvest",
+      "The Butcher"
+    ],
+    "bosses": [
+      "The Butcher",
+      "The Spider",
+      "The Assassin",
+      "Scrapbeak",
+      "Rotjaw",
+      "The Hellborn"
+    ],
+    "locations": [
+      "Mammon's Gulch",
+      "Stillwater Bayou",
+      "Lawson Delta",
+      "DeSalle",
+      "O'Donovan Boulder",
+      "Blackthorn Stockyard",
+      "Split River Mill"
+    ]
+  },
+  "Fuck the Ocean": {
+    "quests": [
+      "Level 1: The Puddle (Operation: Dry Socks)",
+      "Level 2: The Pond (Sandcastle Business & Moat)",
+      "Level 3: The Lake (Operation: The Lake)",
+      "Level 4: The Reservoir (Operation: The Reservoir)"
+    ],
+    "bosses": [
+      "The Puddle",
+      "The Pond",
+      "The Lake (1 Million Cubic Metres)",
+      "The Reservoir (1 Cubic Kilometre)"
+    ],
+    "locations": [
+      "The Puddle",
+      "The Pond",
+      "The Lake",
+      "The Reservoir"
+    ]
+  },
+  "PlinkIdle": {
+    "1": "Stage 1-1 to 2-0 & Autoball Upgrades",
+    "2": "Rainbow Board & Peg Multipliers",
+    "3": "Stage 5-1 Snow Board & Rank 2 Push",
+    "missions": [
+      "Stage 1-1 to 2-0 & Autoball Upgrades",
+      "Rainbow Board & Peg Multipliers",
+      "Stage 5-1 Snow Board & Rank 2 Push"
+    ],
+    "quests": [
+      "Stage 1-1 to 2-0 & Autoball Upgrades",
+      "Rainbow Board & Peg Multipliers",
+      "Stage 5-1 Snow Board & Rank 2 Push",
+      "Stage 1-1 to 2-0 & Autoball",
+      "Stage 5-1 Snow Board & Rank 2",
+      "WHAT COMES NEXT...",
+      "World Selection Menu",
+      "Stone Board",
+      "Stage 6-0 Sunset Board",
+      "PRESTIGE PLAY STYLE: PASSIVE",
+      "Stage 3-1 Snow Board",
+      "Stage 6-1 & Gravity Vortex",
+      "Stage 6-2 & Peg Upgrades",
+      "Stage 8-1 & Autoball Surge",
+      "Stage 8-2 & Rank 8 Breakthrough",
+      "Stage 10-1 & Black Hole Matrix",
+      "Stage 10-2 & Final Prestige"
+    ],
+    "bosses": [],
+    "locations": []
+  },
+  "Clicky Islands": {
+    "quests": [
+      "Clicky Islands Awakening",
+      "Clicky Islands Deep Expedition",
+      "Clicky Islands Climax",
+      "Settlement Stage",
+      "Westcliff Village",
+      "Village"
+    ],
+    "bosses": [],
+    "locations": []
+  },
+  "Grand Theft Auto VI": {
+    "quests": [
+      "Parole Violation",
+      "The Causeway Courier",
+      "Vice City Vice",
+      "Gatorland Gambit",
+      "High Roller Heist",
+      "Turf War Tango",
+      "The Yacht Job",
+      "Political Payback",
+      "Operation: Sunshine State",
+      "The Final Score",
+      "Trailer Park Showdown",
+      "Car Respray & Rent Collection",
+      "Red Phoenix & Rum Errand",
+      "Police Chases & Dual Truck Jump",
+      "Police Chase & Confrontation",
+      "Social Media Browsing & Workout",
+      "Mysterious Tree & Forest Shootout",
+      "Money Hunt & Past Revealed",
+      "Scooter Theft & Jewelry Order",
+      "Haircut & Bar Club Night",
+      "Lucia Call & Bar Business",
+      "Bar Brawl & New Dwelling",
+      "River Views & Day To Night",
+      "Drug Bust News & Safehouse Views",
+      "Waterfront Views & Character",
+      "Waterfront Deck & Dream Cars",
+      "Balcony Views & Heated Drive",
+      "Waterfront Views & Sunset Dock",
+      "Outdoor Gym & Scuba Dive",
+      "bank visit & safehouse life",
+      "Seaplane Flight & Police Chase",
+      "Whale Art & Fishing Trip",
+      "Speedboat Cruising & Seaplane",
+      "Gun Mods & Yacht Cruising"
+    ],
+    "bosses": [
+      "Ricardo 'The Serpent' Vargas",
+      "Councilman Sterling Thorne",
+      "Detective Kiera Vance",
+      "Big Tony 'The Butcher' Moretti",
+      "Silas 'The Fixer' Croft"
+    ],
+    "locations": [
+      "Leonida",
+      "Hamlet Correctional Facility",
+      "Leonida Keys",
+      "Vice City",
+      "Port Gellhorn",
+      "The Florida Keys Archipelago",
+      "Leonida Wetlands",
+      "Downtown Vice",
+      "Vice Beach",
+      "Redhill County"
+    ]
+  }
+}
