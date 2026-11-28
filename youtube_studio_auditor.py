@@ -424,6 +424,7 @@ def audit_recent_scheduled_packages_copyright(
     only_unverified: bool = True,
     max_videos: int = 6,
     launch_if_closed: bool = False,
+    max_age_days: int = 14,
 ) -> dict:
     """
     Audits uploaded packages across ALL series (prioritizing GTA VI, then future/scheduled
@@ -458,6 +459,9 @@ def audit_recent_scheduled_packages_copyright(
             game_t = str(pkg.get("game_title") or "")
             is_gta = 0 if "grand theft auto" in game_t.lower() else 1
             sched_ep = _parse_iso_epoch(pkg.get("scheduled_time") or pkg.get("scheduled_iso") or "")
+            pkg_age_sec = now_ep - os.path.getmtime(qp)
+            if only_unverified and sched_ep <= now_ep and pkg_age_sec > (max_age_days * 86400):
+                continue
             is_future = 0 if sched_ep > now_ep else 1
             hint = re.sub(r"\s*\(.*?\)", "", str(pkg.get("title") or "")).split("|")[0].strip()[:24]
             candidates.append((is_gta, is_future, -os.path.getmtime(qp), "episode", game_t, qp, vid, hint, pkg))
@@ -954,12 +958,18 @@ def apply_endscreen_blueprint_studio(
 
         es_btn = pg.locator("ytcp-text-dropdown-trigger#endscreen-editor-link, #endscreen-editor-link").first
         if es_btn.count() == 0:
+            body_l = (pg.evaluate("() => (document.body ? document.body.innerText : '')") or "").lower()
+            if any(k in body_l for k in ("oops, something went wrong", "video not found", "couldn't find", "permission")):
+                return {"video_id": video_id, "checked_at": checked_at, "status": "video_deleted_or_missing", "applied": False, "permanent_skip": True}
             return {"video_id": video_id, "checked_at": checked_at, "status": "endscreen_control_not_found", "applied": False}
         try:
             is_es_disabled = bool(
                 es_btn.evaluate("el => Boolean(el.disabled || el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true')")
             )
             if is_es_disabled:
+                side_txt = (pg.evaluate("() => (document.body ? document.body.innerText : '')") or "").lower()
+                if "unsupported aspect" in side_txt:
+                    return {"video_id": video_id, "checked_at": checked_at, "status": "endscreen_unsupported_aspect_ratio", "applied": False, "permanent_skip": True}
                 return {"video_id": video_id, "checked_at": checked_at, "status": "endscreen_disabled_on_video", "applied": False}
         except Exception:
             pass
@@ -1028,7 +1038,10 @@ def sync_unapplied_endscreens_studio(max_videos: int = 3, dry_run: bool = False,
         data = json.load(bf)
     bps = data.get("blueprints", [])
     now_epoch_es = time.time()
-    all_unapplied = [(idx, b) for idx, b in enumerate(bps) if b.get("video_id") and not b.get("studio_applied")]
+    all_unapplied = [
+        (idx, b) for idx, b in enumerate(bps)
+        if b.get("video_id") and not b.get("studio_applied") and not b.get("studio_skipped_permanent")
+    ]
     unapplied_indexed = []
     for idx, b in all_unapplied:
         att_ep = _parse_iso_epoch(b.get("last_attempt_at") or "")
@@ -1083,18 +1096,29 @@ def sync_unapplied_endscreens_studio(max_videos: int = 3, dry_run: bool = False,
                 pass
 
     attempt_statuses = {r.get("video_id"): r.get("status") for r in results if r.get("video_id")}
-    if applied_ids or attempt_statuses:
+    perm_skip_statuses = {r.get("video_id"): r.get("status") for r in results if r.get("video_id") and r.get("permanent_skip")}
+    if applied_ids or attempt_statuses or perm_skip_statuses:
         for bp in bps:
             vid_b = bp.get("video_id")
             if vid_b in applied_ids:
                 bp["studio_applied"] = True
                 bp["applied_at"] = now_iso
+            elif vid_b in perm_skip_statuses:
+                bp["studio_skipped_permanent"] = True
+                bp["last_attempt_at"] = now_iso
+                bp["last_attempt_status"] = perm_skip_statuses[vid_b]
             elif vid_b in attempt_statuses:
                 bp["last_attempt_at"] = now_iso
                 bp["last_attempt_status"] = attempt_statuses[vid_b]
         _atomic_write_json(END_SCREEN_BLUEPRINTS_PATH, {"blueprints": bps})
 
-    return {"status": "ok", "pending_unapplied": max(0, len(all_unapplied) - len(applied_ids)), "applied": len(applied_ids), "results": results}
+    return {
+        "status": "ok",
+        "pending_unapplied": max(0, len(all_unapplied) - len(applied_ids) - len(perm_skip_statuses)),
+        "applied": len(applied_ids),
+        "skipped_permanent": len(perm_skip_statuses),
+        "results": results,
+    }
 
 
 def pin_channel_comment_studio(video_id: str, page=None, dry_run: bool = False, launch_if_closed: bool = False) -> dict:
@@ -1618,7 +1642,10 @@ def _count_pending_studio_actions() -> dict:
     es_pending = 0
     if os.path.exists(END_SCREEN_BLUEPRINTS_PATH):
         try:
-            es_pending = sum(1 for b in json.load(open(END_SCREEN_BLUEPRINTS_PATH)).get("blueprints", []) if b.get("video_id") and not b.get("studio_applied"))
+            es_pending = sum(
+                1 for b in json.load(open(END_SCREEN_BLUEPRINTS_PATH)).get("blueprints", [])
+                if b.get("video_id") and not b.get("studio_applied") and not b.get("studio_skipped_permanent")
+            )
         except Exception:
             pass
     rel_pending = 0
