@@ -1762,23 +1762,39 @@ def smart_trim_and_excise_dead_air(video_path, is_afk=False, check_mid_freezes=T
             ]
             res = subprocess.run(cmd, capture_output=True, text=True)
         else:
-            # Multi-segment lossless keyframe-snapped splice
+            # Multi-segment lossless-video keyframe-snapped splice with transparent 40ms qsin audio micro-fades
+            try:
+                from audio_mastering import _get_aac_encoder
+                aac_enc_seg = _get_aac_encoder()
+            except Exception:
+                aac_enc_seg = "aac"
             seg_files = []
             concat_txt = os.path.join(dir_name, f".edit_concat_{os.getpid()}.txt")
+            n_segs = len(keep_segments)
             for idx, (s_seg, e_seg) in enumerate(keep_segments):
                 seg_p = os.path.join(dir_name, f".edit_seg_{idx}_{base_name}")
                 seg_done = False
-                if idx == 0 and has_climax_hook:
-                    seg_dur_est = max(1.0, float(e_seg) - float(s_seg))
+                seg_dur_est = max(0.2, float(e_seg) - float(s_seg))
+                af_parts = []
+                if idx == 0 and has_climax_hook and seg_dur_est > 1.0:
                     fade_out_st = max(0.5, seg_dur_est - 0.30)
+                    af_parts = ["afade=t=in:st=0:d=0.25:curve=qsin", f"afade=t=out:st={fade_out_st:.2f}:d=0.30:curve=qsin"]
+                else:
+                    if idx > 0:
+                        af_parts.append("afade=t=in:st=0:d=0.04:curve=qsin")
+                    if idx < (n_segs - 1) and seg_dur_est > 0.12:
+                        fade_out_m = max(0.05, seg_dur_est - 0.04)
+                        af_parts.append(f"afade=t=out:st={fade_out_m:.3f}:d=0.04:curve=qsin")
+
+                if af_parts:
                     cmd_seg_fade = [
                         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                         "-ss", str(s_seg), "-to", str(e_seg),
                         "-i", video_path,
                         "-map", "0:v:0", "-map", "0:a:0",
                         "-c:v", "copy",
-                        "-af", f"afade=t=in:st=0:d=0.25,afade=t=out:st={fade_out_st:.2f}:d=0.30",
-                        "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2",
+                        "-af", ",".join(af_parts),
+                        "-c:a", aac_enc_seg, "-b:a", "320k", "-ar", "48000", "-ac", "2",
                         "-avoid_negative_ts", "make_zero",
                         seg_p,
                     ]
@@ -1978,6 +1994,60 @@ def _snap_to_audio_valley(video_path: str, center_sec: float, dur: float, search
     return round(center_sec, 2)
 
 
+def detect_scene_boundaries_window(
+    video_path: str,
+    start_sec: float,
+    end_sec: float,
+    max_scan_sec: float = 180.0,
+) -> list:
+    """
+    Uses PySceneDetect (`AdaptiveDetector` + `ThresholdDetector`) over a fast low-res proxy clip
+    extracted from `[start_sec, end_sec]` to find true visual scene cuts and fade-to-black transitions.
+    Returns sorted list of absolute video timestamps (seconds).
+    """
+    import tempfile
+    s_abs = max(0.0, float(start_sec or 0.0))
+    span = min(float(max_scan_sec), max(0.0, float(end_sec or 0.0) - s_abs))
+    if span < 10.0 or not os.path.exists(video_path):
+        return []
+    tmp_d = tempfile.mkdtemp(prefix="sa_scenedetect_")
+    proxy_mp4 = os.path.join(tmp_d, "proxy.mp4")
+    try:
+        from scenedetect import AdaptiveDetector, SceneManager, ThresholdDetector, open_video
+        r_ext = subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-ss", f"{s_abs:.2f}", "-t", f"{span:.2f}",
+                "-i", video_path, "-an",
+                "-vf", "scale=320:-2,fps=6",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+                proxy_mp4,
+            ],
+            capture_output=True,
+            timeout=60,
+        )
+        if r_ext.returncode != 0 or not os.path.exists(proxy_mp4) or os.path.getsize(proxy_mp4) < 5000:
+            return []
+        video = open_video(proxy_mp4)
+        sm = SceneManager()
+        sm.add_detector(AdaptiveDetector())
+        sm.add_detector(ThresholdDetector(threshold=12, min_scene_len=15))
+        sm.detect_scenes(video=video, show_progress=False)
+        scenes = sm.get_scene_list()
+        cuts = []
+        for idx_sc, (sc_start, _sc_end) in enumerate(scenes):
+            if idx_sc == 0:
+                continue
+            local_t = float(sc_start.get_seconds())
+            if 3.0 <= local_t <= (span - 3.0):
+                cuts.append(round(s_abs + local_t, 2))
+        return sorted(set(cuts))
+    except Exception:
+        return []
+    finally:
+        shutil.rmtree(tmp_d, ignore_errors=True)
+
+
 def _find_natural_split_boundary(
     video_path,
     target_sec,
@@ -2033,6 +2103,13 @@ def _find_natural_split_boundary(
     candidates = []  # (timestamp_sec, priority_tier, penalty_score, reason)
 
     try:
+        # Tier-1/2 PySceneDetect visual transition scan on tight +/-90s focus window around target_sec
+        sc_lo = max(w_start, round(target_sec - 90.0, 2))
+        sc_hi = min(w_end, round(target_sec + 90.0, 2))
+        if sc_hi - sc_lo >= 20.0:
+            for sc_ts in detect_scene_boundaries_window(video_path, sc_lo, sc_hi, max_scan_sec=180.0):
+                candidates.append((sc_ts, 1, abs(sc_ts - target_sec) * 0.85, "PySceneDetect Cut Transition"))
+
         step = 10
         probe_times = list(range(int(w_start), int(w_end) + 1, step))
 
@@ -2527,6 +2604,58 @@ def auto_split_oversized_episodes(watch_dir, processed_base, logger=None):
                     os.remove(cp)
 
     return split_outputs
+
+
+def build_tight_action_arc_cut(
+    video_path: str,
+    output_path: str,
+    motion_threshold: float = 0.025,
+    audio_threshold: float = 0.035,
+    margin_sec: float = 0.35,
+    target_lufs: float = -14.2,
+) -> dict:
+    """
+    Two-Tier Tight Story/Boss Cut helper powered by `auto-editor`:
+    Creates a compact high-retention action/story cut at `output_path` WITHOUT altering
+    the uncut archival master (`video_path`), then applies linear EBU R128 mastering and
+    verifies zero distortion/clipping via `verify_audio_seamlessness()`.
+    """
+    if not video_path or not os.path.exists(video_path):
+        return {"status": "error", "error": f"Source not found: {video_path}"}
+    if not output_path or os.path.abspath(output_path) == os.path.abspath(video_path):
+        raise ValueError("Refusing to overwrite uncut archival source video_path in build_tight_action_arc_cut()")
+
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    orig_dur = float((_probe_basic_info(video_path) or {}).get("duration", 0.0) or 0.0)
+
+    ae_bin = shutil.which("auto-editor") or "/opt/homebrew/bin/auto-editor"
+    if not os.path.exists(ae_bin):
+        return {"status": "error", "error": "auto-editor binary not installed"}
+
+    edit_expr = f"audio:threshold={float(audio_threshold)},stream=all or motion:threshold={float(motion_threshold)}"
+    cmd = [
+        ae_bin,
+        video_path,
+        "--edit", edit_expr,
+        "--margin", f"{float(margin_sec):.2f}sec",
+        "--no-open",
+        "-o", output_path,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    if res.returncode != 0 or not os.path.exists(output_path):
+        return {"status": "error", "error": (res.stderr or res.stdout or "auto-editor failed")[-300:]}
+
+    from audio_mastering import master_video_audio, verify_audio_seamlessness
+    master_video_audio(output_path, in_place=True, force=True, target_lufs=target_lufs)
+    audio_qa = verify_audio_seamlessness(output_path)
+    new_dur = float((_probe_basic_info(output_path) or {}).get("duration", 0.0) or 0.0)
+    return {
+        "status": "ok" if audio_qa.get("passed") else "warn_audio_qa",
+        "output_path": os.path.abspath(output_path),
+        "original_duration": round(orig_dur, 2),
+        "new_duration": round(new_dur, 2),
+        "audio_qa": audio_qa,
+    }
 
 
 if __name__ == "__main__":

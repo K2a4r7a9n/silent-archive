@@ -963,6 +963,25 @@ def _speech_frame_mask(win_start_sec: float, offset_samples: int, n_frames: int,
     return mask
 
 
+def _soft_limit_peaks_f32(stereo: np.ndarray, knee: float = 0.90, ceiling: float = 0.96) -> np.ndarray:
+    """
+    Transparent asymptotic soft peak-guard for reconstructed BandIt audio beds:
+    - Sanitizes any non-finite samples to 0.0.
+    - Leaves all samples with |x| <= knee 100% bit-exact untouched (zero harmonic coloring).
+    - Smoothly shapes only rare overshoot transients via tanh toward `ceiling` (zero hard clipping).
+    """
+    clean = np.nan_to_num(stereo, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=False)
+    head = max(1e-4, float(ceiling) - float(knee))
+    abs_x = np.abs(clean)
+    over = abs_x > float(knee)
+    if not np.any(over):
+        return clean
+    out = clean.copy()
+    excess = (abs_x[over] - float(knee)) / head
+    out[over] = np.sign(clean[over]) * (float(knee) + head * np.tanh(excess))
+    return out
+
+
 def remove_music_in_window(
     stereo_win: np.ndarray,
     win_start_sec: float,
@@ -1056,9 +1075,17 @@ def remove_music_in_window(
     valid_w = win_weights > 1e-6
     accum[:, valid_w] /= win_weights[None, valid_w]
     accum[:, ~valid_w] = stereo_win[:, ~valid_w]
+    accum = np.nan_to_num(accum, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=False)
 
-    # Smooth 0.50s raised-cosine edge blend into untouched surrounding stereo audio (disabled at 0s / EOF)
-    edge_n = min(int(0.50 * SAMPLE_RATE), n_samples // 4)
+    # Neutralize any DC offset drift relative to surrounding audio so edge transitions never click
+    if n_samples > SAMPLE_RATE:
+        for ch_i in range(accum.shape[0]):
+            mean_diff = float(np.mean(accum[ch_i]) - np.mean(stereo_win[ch_i]))
+            if abs(mean_diff) > 1e-4:
+                accum[ch_i] -= mean_diff
+
+    # Smooth 0.65s raised-cosine edge blend into untouched surrounding stereo audio (disabled at 0s / EOF)
+    edge_n = min(int(0.65 * SAMPLE_RATE), n_samples // 4)
     if edge_n > 16:
         t_edge = np.linspace(0.0, np.pi * 0.5, edge_n, dtype=np.float32)
         if blend_start:
@@ -1068,7 +1095,7 @@ def remove_music_in_window(
             blend_out = (np.cos(t_edge) ** 2)[None, :]
             accum[:, -edge_n:] = stereo_win[:, -edge_n:] * (1.0 - blend_out) + accum[:, -edge_n:] * blend_out
 
-    return accum
+    return _soft_limit_peaks_f32(accum, knee=0.90, ceiling=0.96)
 
 
 def _merge_comment_tags(existing_comment: str, *tags_to_add: str) -> str:

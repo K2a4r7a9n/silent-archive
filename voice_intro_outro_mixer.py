@@ -1278,7 +1278,7 @@ def sync_pending_intro_scripts() -> dict:
     recorded_count = 0
     uploaded_skipped = 0
 
-    for f_name in sorted(os.listdir(DATA_DIR if "DATA_DIR" in globals() else q_dir)) if os.path.exists(q_dir) else []:
+    for f_name in sorted(os.listdir(q_dir)) if os.path.exists(q_dir) else []:
         if not (f_name.startswith("package_") and f_name.endswith(".json")):
             continue
         p_path = os.path.join(q_dir, f_name)

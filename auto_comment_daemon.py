@@ -843,14 +843,24 @@ def _log_viewer_comment_inbox(entry: dict) -> bool:
 
 
 def _notify_viewer_comment(author_name: str, comment_text: str, video_title: str) -> None:
-    """Sends a non-blocking macOS notification when a new viewer comment arrives."""
+    """Sends a non-blocking macOS notification and optional mobile push alert when a new viewer comment arrives."""
+    a_clean = str(author_name or "Viewer").replace('"', '\\"').replace("'", "")[:30]
+    c_clean = re.sub(r"\s+", " ", str(comment_text or "")).replace('"', '\\"').replace("'", "")[:80]
+    t_clean = str(video_title or "").replace('"', '\\"').replace("'", "")[:40]
     try:
         import subprocess
-        a_clean = str(author_name or "Viewer").replace('"', '\\"').replace("'", "")[:30]
-        c_clean = re.sub(r"\s+", " ", str(comment_text or "")).replace('"', '\\"').replace("'", "")[:80]
-        t_clean = str(video_title or "").replace('"', '\\"').replace("'", "")[:40]
         script = f'display notification "{a_clean}: {c_clean}" with title "New Viewer Comment" subtitle "{t_clean}" sound name "Glass"'
         subprocess.run(["osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=5)
+    except Exception:
+        pass
+    try:
+        from video_folder_watcher import send_remote_push_alert
+        send_remote_push_alert(
+            f"New Comment ({t_clean})",
+            f"{a_clean}: {c_clean}",
+            priority="default",
+            tags="speech_balloon",
+        )
     except Exception:
         pass
 

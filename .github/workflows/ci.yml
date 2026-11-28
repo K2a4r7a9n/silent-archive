@@ -1,0 +1,70 @@
+name: Silent Archive CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-standards:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ruff undefined-name & syntax check
+        uses: astral-sh/ruff-action@v3
+        with:
+          args: check --select F821,E9 --exclude scripts/archive .
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compile root Python modules & enforce Channel Standards invariants
+        run: |
+          python3 - <<'PY'
+          import glob, os, py_compile, sys
+
+          errors = []
+          for pf in sorted(glob.glob("*.py")):
+              try:
+                  py_compile.compile(pf, doraise=True)
+              except py_compile.PyCompileError as exc:
+                  errors.append(f"py_compile failed for {pf}: {exc}")
+
+          sr = open("shorts_renderer.py", encoding="utf-8").read()
+          for banned in ("drawbox", "arial", "helvetica"):
+              if banned in sr.lower():
+                  errors.append(f"shorts_renderer.py contains banned token: {banned}")
+
+          for md in ("AGENTS.md", "GEMINI.md", "CHANNEL_PIPELINE_STANDARDS.md"):
+              sz = os.path.getsize(md)
+              if sz >= 24000:
+                  errors.append(f"{md} exceeds 24 KB limit ({sz} bytes)")
+
+          gi = open(".gitignore", encoding="utf-8").read()
+          for pat in ("token*.json", "client_secret*.json", ".env"):
+              if pat not in gi:
+                  errors.append(f".gitignore missing secret exclusion: {pat}")
+
+          if errors:
+              for e in errors:
+                  print("::error::" + e)
+              sys.exit(1)
+          print("All compile & channel standards CI checks passed.")
+          PY
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan commits for leaked secrets (Gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

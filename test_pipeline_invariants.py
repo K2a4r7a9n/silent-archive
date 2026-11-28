@@ -1033,6 +1033,42 @@ def run_all_invariant_checks() -> int:
             if _pat not in gi_txt:
                 fail(f".gitignore missing critical secret exclusion: {_pat}")
 
+    # 9.17 Tier 1 + Tier 2 Upgrades & Seamless Zero-Distortion Audio Invariants
+    ci_path = os.path.join(BASE_DIR, ".github", "workflows", "ci.yml")
+    if not os.path.exists(ci_path):
+        fail("Missing .github/workflows/ci.yml GitHub Actions workflow!")
+    else:
+        ci_txt = open(ci_path, encoding="utf-8").read()
+        if "ruff" not in ci_txt.lower() or "gitleaks" not in ci_txt.lower():
+            fail(".github/workflows/ci.yml missing ruff or gitleaks checks!")
+
+    import audio_mastering as am_mod
+    if not all(hasattr(am_mod, fn) for fn in ("detect_speech_activity_vad", "_transcribe_wav_mlx_whisper", "_transcribe_wav_auto", "verify_audio_seamlessness")):
+        fail("audio_mastering.py missing VAD, mlx-whisper, or verify_audio_seamlessness helpers!")
+    if not hasattr(ve_mod, "detect_scene_boundaries_window") or not hasattr(ve_mod, "build_tight_action_arc_cut") or "curve=qsin" not in ve_src:
+        fail("video_editor.py missing PySceneDetect window detector, auto-editor Two-Tier helper, or qsin audio micro-fades!")
+    if "send_remote_push_alert" not in w_src:
+        fail("video_folder_watcher.py missing send_remote_push_alert()!")
+
+    # Synthetic DSP unit test: soft peak guard & raised-cosine blend must pass 0 clips / 0 seam clicks; hard step/clip must fail
+    import numpy as _np_dsp
+    _sr_t = 48000
+    _t_dsp = _np_dsp.arange(_sr_t * 2, dtype=_np_dsp.float32) / float(_sr_t)
+    _clean_tone = (0.35 * _np_dsp.sin(2.0 * _np_dsp.pi * 220.0 * _t_dsp)).astype(_np_dsp.float32)
+    _clean_stereo = _np_dsp.stack([_clean_tone, _clean_tone], axis=0)
+    _clean_stereo[:, 24000:24050] = 1.15  # rare spike smoothed cleanly by soft limiter
+    _soft_out = cms._soft_limit_peaks_f32(_clean_stereo, knee=0.90, ceiling=0.96)
+    _qa_ok = am_mod.verify_audio_seamlessness(_soft_out, sample_rate=_sr_t, boundary_times_sec=[1.0])
+    if not _qa_ok.get("passed"):
+        fail(f"Seamless audio verifier rejected clean soft-limited tone: {_qa_ok}")
+
+    _bad_stereo = _clean_stereo.copy()
+    _bad_stereo[:, 48000:] += 0.55  # synthetic sample step click @ 1.0s
+    _bad_stereo[:, 1000:1010] = 1.0  # synthetic flat-topped digital clip
+    _qa_bad = am_mod.verify_audio_seamlessness(_bad_stereo, sample_rate=_sr_t, boundary_times_sec=[1.0])
+    if _qa_bad.get("passed"):
+        fail("verify_audio_seamlessness() failed to catch synthetic hard-clip & 1.0s seam step click!")
+
     ok("Section 9 verified: 5-Pillar Audio/Video, Ambiance Archive Mode, Story-RPG Comms Guard, Zero-Filler Shorts Gate, Copy Variety, Mail/Codes/Patch Notes, 5 High-ROI Algorithm Upgrades & Studio-Grade Growth/Production Lock")
 
     print("\n" + "=" * 68)

@@ -108,8 +108,69 @@ def send_macos_notification(title, message, sound="Hero"):
         pass
 
 
+def _read_env_value(key: str) -> str:
+    val = os.environ.get(key)
+    if val:
+        return val.strip()
+    env_p = os.path.join(BASE_DIR, ".env")
+    if os.path.exists(env_p):
+        try:
+            with open(env_p, "r", encoding="utf-8") as ef:
+                for ln in ef:
+                    ln_s = ln.strip()
+                    if ln_s.startswith(f"{key}="):
+                        return ln_s.split("=", 1)[1].strip().strip('"').strip("'")
+        except Exception:
+            pass
+    return ""
+
+
+def send_remote_push_alert(title: str, message: str, priority: str = "default", tags: str = "bell") -> dict:
+    """
+    Dispatches an optional non-blocking remote push alert via ntfy (`NTFY_TOPIC`)
+    and/or Discord webhook (`ALERT_DISCORD_WEBHOOK_URL` / `DISCORD_HEALTH_WEBHOOK_URL`).
+    Silent no-op when unconfigured.
+    """
+    import urllib.request
+    sent = {}
+    ntfy_topic = _read_env_value("NTFY_TOPIC")
+    if ntfy_topic:
+        ntfy_srv = (_read_env_value("NTFY_SERVER") or "https://ntfy.sh").rstrip("/")
+        try:
+            req = urllib.request.Request(
+                f"{ntfy_srv}/{ntfy_topic.lstrip('/')}",
+                data=str(message or "").encode("utf-8"),
+                headers={
+                    "Title": str(title or "Silent Archive")[:120],
+                    "Priority": str(priority or "default"),
+                    "Tags": str(tags or "bell"),
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                sent["ntfy"] = resp.status
+        except Exception as ne:
+            sent["ntfy_err"] = str(ne)[:80]
+
+    wh_url = _read_env_value("ALERT_DISCORD_WEBHOOK_URL") or _read_env_value("DISCORD_HEALTH_WEBHOOK_URL")
+    if wh_url:
+        try:
+            payload = json.dumps({"content": f"**{title}**\n{message}"[:1900]}).encode("utf-8")
+            req_d = urllib.request.Request(
+                wh_url,
+                data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": "SilentArchiveBot/1.0"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_d, timeout=6) as resp_d:
+                sent["discord"] = resp_d.status
+        except Exception as de:
+            sent["discord_err"] = str(de)[:80]
+    return sent
+
+
 def emit_deduped_health_alert(alert_key: str, title: str, message: str, cooldown_hours: float = 12.0, sound: str = "Basso") -> bool:
-    """Fires a macOS notification at most once per `cooldown_hours` per `alert_key`."""
+    """Fires a macOS notification (and optional ntfy/Discord push) at most once per `cooldown_hours` per `alert_key`."""
     now_ts = time.time()
     alerts = {}
     if os.path.exists(HEALTH_ALERTS_FILE):
@@ -136,6 +197,7 @@ def emit_deduped_health_alert(alert_key: str, title: str, message: str, cooldown
     except Exception:
         pass
     send_macos_notification(title, message, sound=sound)
+    send_remote_push_alert(title, message, priority="high" if sound == "Basso" else "default", tags="warning" if sound == "Basso" else "bell")
     return True
 
 
@@ -3034,6 +3096,21 @@ def process_video_file(video_path):
         if not subtitle:
             subtitle = "Mystic Trials & Story Quest"
     elif not subtitle:
+        db_quests_for_game = []
+        try:
+            db_p = os.path.join(BASE_DIR, "game_missions_db.json")
+            if os.path.exists(db_p):
+                with open(db_p, "r", encoding="utf-8") as dbf:
+                    gm_db = json.load(dbf) or {}
+                g_entry = gm_db.get(game_title) or {}
+                if not g_entry:
+                    for k_g, v_g in gm_db.items():
+                        if k_g.lower() == game_title.lower() or k_g.lower() in game_title.lower():
+                            g_entry = v_g or {}
+                            break
+                db_quests_for_game = list(g_entry.get("quests") or [])
+        except Exception:
+            db_quests_for_game = []
         if db_quests_for_game:
             q_idx = (max(1, int(float(part_num))) - 1) % len(db_quests_for_game)
             subtitle = db_quests_for_game[q_idx]
@@ -4704,7 +4781,8 @@ def process_staged_package(pkg_path):
             playlist_id=target_playlist_id
         )
         upsert_endscreen_blueprint(bp, blueprint_file=BLUEPRINT_FILE)
-        if int(part_num or 1) >= 2 and not is_ambiance:
+        is_ambiance_ep = bool(pkg.get("is_ambiance") or "ambience" in full_title.lower() or "ambiance" in full_title.lower())
+        if int(part_num or 1) >= 2 and not is_ambiance_ep:
             prev_vid_for_bp = _find_previous_episode_video_id(game_title, int(part_num))
             if prev_vid_for_bp and video_id:
                 update_blueprint_next_video(prev_vid_for_bp, video_id, blueprint_file=BLUEPRINT_FILE)
@@ -4982,6 +5060,7 @@ def reconcile_past_due_queue_schedules() -> int:
 
     occupied = set()
     by_series = {}
+    updated = 0
     for qf in os.listdir(QUEUE_DIR):
         if not (qf.startswith("package_") and qf.endswith(".json")):
             continue
@@ -5029,7 +5108,6 @@ def reconcile_past_due_queue_schedules() -> int:
         except Exception:
             pass
 
-    updated = 0
     # Process priority launch game (GTA VI) first, then other series
     ordered_games = sorted(by_series.keys(), key=lambda g: (0 if is_priority_launch_game(g) else 1, g))
     for gm in ordered_games:
@@ -5792,7 +5870,7 @@ def _flush_thumbnail_sync_queue(sync_file_path: str, max_thumb_uploads: int = No
             except Exception:
                 pass
     if not yt_services:
-        yt_services.append(("default", get_youtube_service()))
+        yt_services.append(("default", get_authenticated_service()))
 
     svc_idx = 0
     remaining_pt = []
