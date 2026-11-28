@@ -1069,6 +1069,36 @@ def run_all_invariant_checks() -> int:
     if _qa_bad.get("passed"):
         fail("verify_audio_seamlessness() failed to catch synthetic hard-clip & 1.0s seam step click!")
 
+    # 9.18 Discovery, Browse CTR & Pillar Protection Invariants (GTA VI Flagship Focus)
+    if (
+        not hasattr(yu_mod, "is_core_pillar_game")
+        or not yu_mod.is_core_pillar_game("Grand Theft Auto VI")
+        or not yu_mod.is_core_pillar_game("AFK Journey")
+        or yu_mod.is_core_pillar_game("PlinkIdle")
+        or yu_mod.is_core_pillar_game("Clicky Islands")
+        or "notifySubscribers=" not in yu_src
+        or "notifySubscribers=" not in w_src
+    ):
+        fail("youtube_uploader.py / video_folder_watcher.py missing is_core_pillar_game() or notifySubscribers= guard!")
+
+    import video_folder_watcher as vf_mod
+    if not hasattr(vf_mod, "format_hook_first_episode_title"):
+        fail("video_folder_watcher.py missing format_hook_first_episode_title()!")
+    _gta_hook_t = vf_mod.format_hook_first_episode_title("Grand Theft Auto VI", "Vice City Bank Heist", 7, "1440p 60FPS", True)
+    if (
+        not _gta_hook_t.startswith("Vice City Bank Heist")
+        or "(Part 7)" not in _gta_hook_t
+        or len(_gta_hook_t) > 100
+        or any(fb in _gta_hook_t.lower() for fb in FORBIDDEN)
+    ):
+        fail(f"Hook-first GTA VI title formatting failed: {_gta_hook_t!r}")
+
+    if not hasattr(cb_mod, "build_standalone_gateway_episode"):
+        fail("compilation_builder.py missing build_standalone_gateway_episode()!")
+    ts_src_ab = open(os.path.join(BASE_DIR, "thumbnail_studio.py"), encoding="utf-8").read()
+    if "crop((32, 32" not in ts_src_ab:
+        fail("thumbnail_studio.py missing borderless Variant B conceptual A/B crop logic!")
+
     ok("Section 9 verified: 5-Pillar Audio/Video, Ambiance Archive Mode, Story-RPG Comms Guard, Zero-Filler Shorts Gate, Copy Variety, Mail/Codes/Patch Notes, 5 High-ROI Algorithm Upgrades & Studio-Grade Growth/Production Lock")
 
     print("\n" + "=" * 68)

@@ -21,6 +21,38 @@ SCOPES = [
     "https://www.googleapis.com/auth/youtube.force-ssl"
 ]
 
+CORE_PILLAR_SERIES_KEYWORDS = (
+    "grand theft auto",
+    "gta vi",
+    "gta 6",
+    "afk journey",
+    "witcher",
+    "cyberpunk",
+    "crimson desert",
+    "spider-man",
+    "poppy playtime",
+    "little nightmares",
+    "hell is us",
+    "it takes two",
+    "stray",
+    "dying light",
+    "assassin's creed",
+    "outer worlds",
+    "atomfall",
+    "pacific drive",
+    "call of duty",
+    "modern warfare",
+)
+
+
+def is_core_pillar_game(game_title: str) -> bool:
+    """
+    Returns True for core channel pillars whose uploads should notify subscribers,
+    and False for one-off/casual indie games so off-pillar uploads don't suppress subscriber CTR.
+    """
+    low = str(game_title or "").strip().lower()
+    return any(kw in low for kw in CORE_PILLAR_SERIES_KEYWORDS)
+
 
 def save_oauth_token_atomic(token_path: str, creds) -> bool:
     """
@@ -449,11 +481,19 @@ def upload_video(service, video_path, metadata, thumbnail_path, publish_iso):
         chunk_bytes = 20 * 1024 * 1024   # 20 MB
 
     print(f"⚡ [ADAPTIVE UPLOAD] Chunk size: {chunk_bytes // (1024*1024)} MB for {file_size / (1024*1024*1024):.2f} GB file.", flush=True)
+    should_notify = (
+        bool(metadata.get("notify_subscribers"))
+        if "notify_subscribers" in metadata
+        else is_core_pillar_game(metadata.get("game_title") or metadata.get("title") or "")
+    )
+    if not should_notify:
+        print(f"🔕 [PILLAR GUARD] Setting notifySubscribers=False for off-pillar upload '{metadata.get('title', '')[:55]}'.", flush=True)
     media = MediaFileUpload(video_path, chunksize=chunk_bytes, resumable=True)
     request = service.videos().insert(
         part="snippet,status,localizations",
         body=body,
-        media_body=media
+        media_body=media,
+        notifySubscribers=should_notify,
     )
     
     response = None

@@ -475,9 +475,14 @@ def rotate_featured_channel_trailer(service=None, sorted_by_velocity=None):
                 sorted_by_velocity = []
     if not sorted_by_velocity:
         return
-    # Prefer highest-velocity long-form video, or overall #1 breakout
+    # Prefer highest-velocity public Grand Theft Auto VI long-form episode (>=2 views/day), else overall #1 long-form leader
     long_form_leaders = [v for v in sorted_by_velocity if not v.get("is_short")]
-    leader = long_form_leaders[0] if long_form_leaders else sorted_by_velocity[0]
+    gta_leaders = [
+        v for v in long_form_leaders
+        if any(k in str(v.get("title") or "").lower() for k in ("grand theft auto vi", "gta vi", "gta 6"))
+        and float(v.get("views_per_day") or 0.0) >= 2.0
+    ]
+    leader = gta_leaders[0] if gta_leaders else (long_form_leaders[0] if long_form_leaders else sorted_by_velocity[0])
     target_vid_id = leader["video_id"]
 
     try:

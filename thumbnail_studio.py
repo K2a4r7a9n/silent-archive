@@ -2939,9 +2939,17 @@ def compose_studio_thumbnail(raw_keyframe_path, metadata, variant="A"):
         baked_src = Image.open(baked_master_path).convert("RGB")
         if baked_src.size != (1920, 1080):
             baked_src = baked_src.resize((1920, 1080), Image.Resampling.LANCZOS)
+        if variant == "B":
+            # Conceptual A/B Alternate: borderless full-bleed cinematic punch-in (strips outer 32px ivory frame)
+            bw_s, bh_s = baked_src.size
+            if bw_s >= 1280 and bh_s >= 720:
+                baked_src = baked_src.crop((32, 32, bw_s - 32, bh_s - 32)).resize((1920, 1080), Image.Resampling.LANCZOS)
+            c_boost = 1.10
+            s_boost = 1.10
+        else:
+            c_boost = 1.04
+            s_boost = 1.05
         # Subtle micro-contrast & color polish + bottom-right YouTube duration-pill safe-zone vignette
-        c_boost = 1.07 if variant == "B" else 1.04
-        s_boost = 1.08 if variant == "B" else 1.05
         baked_rgba = ImageEnhance.Contrast(baked_src).enhance(c_boost)
         baked_rgba = ImageEnhance.Color(baked_rgba).enhance(s_boost).convert("RGBA")
         w, h = baked_rgba.size

@@ -786,6 +786,130 @@ def _complete_supercut_package(pkg_path: str, base_dir: str = None) -> dict:
     return {"passed": bool(gk_res.get("passed")), "status": pkg.get("status"), "scheduled_iso": sched_iso, "critical_failures": gk_res.get("critical_failures", [])}
 
 
+def build_standalone_gateway_episode(
+    video_path: str,
+    game_title: str,
+    moment_title: str,
+    start_sec: float,
+    end_sec: float,
+    base_dir: str = None,
+    use_auto_editor: bool = True,
+    has_live_commentary: bool = False,
+) -> dict:
+    """
+    Cuts a standalone 3-12 minute Boss/Mission Gateway episode (zero 'Part N' barrier)
+    into `upload_queue/` with transparent 40ms `qsin` audio fades, optional `auto-editor`
+    tightening, Copyright Music Shield protection, seamless audio QA verification,
+    hook-first Search/Browse title, playlist link, and pillar notifySubscribers flag.
+    """
+    import re as _re
+    bdir = base_dir or os.path.dirname(os.path.abspath(__file__))
+    if not video_path or not os.path.exists(video_path):
+        return {"status": "error", "error": f"Source not found: {video_path}"}
+
+    s_t = max(0.0, float(start_sec))
+    e_t = max(s_t + 60.0, min(s_t + 720.0, float(end_sec)))
+    span = e_t - s_t
+    clean_slug = _re.sub(r"[^A-Za-z0-9]+", "_", f"{game_title}_{moment_title}").strip("_")[:64]
+    out_dir = os.path.join(bdir, "upload_queue")
+    os.makedirs(out_dir, exist_ok=True)
+    raw_cut = os.path.join(out_dir, f"gateway_{clean_slug}_raw.mp4")
+    final_mp4 = os.path.join(out_dir, f"gateway_{clean_slug}.mp4")
+
+    try:
+        from audio_mastering import _get_aac_encoder, master_video_audio, verify_audio_seamlessness
+        aac_enc = _get_aac_encoder()
+    except Exception:
+        aac_enc = "aac"
+
+    fade_out_st = max(0.2, span - 0.04)
+    af_fades = f"afade=t=in:st=0:d=0.04:curve=qsin,afade=t=out:st={fade_out_st:.3f}:d=0.04:curve=qsin"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-ss", f"{s_t:.2f}", "-to", f"{e_t:.2f}",
+            "-i", video_path,
+            "-map", "0:v:0", "-map", "0:a:0",
+            "-c:v", "copy",
+            "-af", af_fades,
+            "-c:a", aac_enc, "-b:a", "320k", "-ar", "48000", "-ac", "2",
+            raw_cut,
+        ],
+        check=True,
+        timeout=600,
+    )
+
+    if use_auto_editor and span > 360.0:
+        from video_editor import build_tight_action_arc_cut
+        ae_res = build_tight_action_arc_cut(raw_cut, final_mp4)
+        if ae_res.get("status") in ("ok", "warn_audio_qa") and os.path.exists(final_mp4):
+            try:
+                os.remove(raw_cut)
+            except OSError:
+                pass
+        else:
+            os.replace(raw_cut, final_mp4)
+    else:
+        os.replace(raw_cut, final_mp4)
+
+    shield_res = {}
+    try:
+        from copyright_music_shield import strip_copyrighted_music_from_video
+        shield_res = strip_copyrighted_music_from_video(final_mp4, game_title=game_title, in_place=True, force=False)
+    except Exception as sh_e:
+        shield_res = {"status": "warn", "error": str(sh_e)[:120]}
+
+    master_video_audio(final_mp4, in_place=True, has_live_commentary=has_live_commentary, game_title=game_title)
+    audio_qa = verify_audio_seamlessness(final_mp4)
+
+    clean_moment = _re.sub(r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b", "Playthrough", str(moment_title or "Boss Highlight")).strip()
+    mode_lbl = "Live Comms" if has_live_commentary else "No Commentary"
+    gw_title = f"{clean_moment} — {game_title} | 1440p 60FPS {mode_lbl}"
+    if len(gw_title) > 100:
+        gw_title = f"{clean_moment} — {game_title} | 1440p 60FPS"
+    if len(gw_title) > 100:
+        gw_title = f"{clean_moment} — {game_title}"[:100].rsplit(" ", 1)[0]
+
+    pl_id = ""
+    pl_url = "https://www.youtube.com/@thesilentgamearchive/playlists"
+    try:
+        from auto_comment_daemon import get_playlist_for_game
+        _, pl_url = get_playlist_for_game(game_title)
+        m_pl = _re.search(r"list=([A-Za-z0-9_-]+)", pl_url)
+        if m_pl:
+            pl_id = m_pl.group(1)
+    except Exception:
+        pass
+
+    from youtube_uploader import is_core_pillar_game
+    gw_desc = (
+        f"{clean_moment} in {game_title} ({mode_lbl}, 1440p 60FPS).\n\n"
+        f"📂 Full {game_title} Playthrough Playlist: {pl_url}\n"
+        f"🎮 Subscribe to The Silent Game Archive: https://www.youtube.com/@thesilentgamearchive\n"
+    )
+    pkg = {
+        "game_title": game_title,
+        "part_num": 0,
+        "is_gateway_cut": True,
+        "dynamic_subtitle": clean_moment,
+        "title": gw_title,
+        "description": gw_desc,
+        "playlist_id": pl_id,
+        "has_live_commentary": bool(has_live_commentary),
+        "notify_subscribers": is_core_pillar_game(game_title),
+        "video_path": os.path.abspath(final_mp4),
+        "copyright_music_shield": shield_res,
+        "audio_qa": audio_qa,
+        "status": "awaiting_complete_package",
+    }
+    pkg_p = os.path.join(out_dir, f"package_Gateway_{clean_slug}.json")
+    tmp_gp = f"{pkg_p}.tmp.{os.getpid()}"
+    with open(tmp_gp, "w") as gfw:
+        json.dump(pkg, gfw, indent=2)
+    os.replace(tmp_gp, pkg_p)
+    return {"status": "staged", "package_path": pkg_p, "title": gw_title, "video_path": final_mp4, "audio_qa": audio_qa}
+
+
 if __name__ == "__main__":
     test_parts = [
         {"duration": 2400, "subtitle": "Click the Giant Red Button", "path": None},

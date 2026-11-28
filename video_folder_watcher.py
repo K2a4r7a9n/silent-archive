@@ -97,6 +97,42 @@ LOCK_FILE = os.path.join(LOGS_DIR, "folder_watcher.lock")
 HEARTBEAT_FILE = os.path.join(LOGS_DIR, "watcher_heartbeat.json")
 HEALTH_ALERTS_FILE = os.path.join(LOGS_DIR, "health_alerts.json")
 
+
+def format_hook_first_episode_title(
+    game_title: str,
+    sub_val: str,
+    part_num,
+    badge: str = "1440p 60FPS",
+    has_live_commentary: bool = False,
+) -> str:
+    """
+    Formats Browse-first episode titles (<=100 chars, 0% forbidden terms) by putting
+    the focal quest/heist/moment hook in the first ~40 characters before the series & part.
+    """
+    clean_hook = re.sub(r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b", "Playthrough", str(sub_val or "")).strip()
+    clean_hook = re.sub(r"\s+", " ", clean_hook).strip(" -:|") or "Story Progression"
+    mode_suffix = "Live Comms" if has_live_commentary else "No Commentary"
+    g_clean = str(game_title or "Gameplay").strip()
+    p_str = str(part_num).strip()
+
+    candidates = [
+        f"{clean_hook} — {g_clean} (Part {p_str}) | {badge} {mode_suffix}",
+        f"{clean_hook} — {g_clean} (Part {p_str}) | {badge}",
+        f"{clean_hook} — {g_clean} (Part {p_str})",
+    ]
+    for cand in candidates:
+        if len(cand) <= 100:
+            return cand
+
+    # Whole-word trim on clean_hook while keeping `(Part N)` intact
+    hook_w = clean_hook
+    suffix = f" — {g_clean} (Part {p_str})"
+    max_hook = max(12, 100 - len(suffix))
+    while len(hook_w) > max_hook and " " in hook_w:
+        hook_w = hook_w.rsplit(" ", 1)[0].rstrip("&-,: ")
+    return f"{hook_w[:max_hook].rstrip()} {suffix.lstrip()}"[:100].strip()
+
+
 def send_macos_notification(title, message, sound="Hero"):
     """Dispatches a native macOS User Notification with custom sound."""
     try:
@@ -3258,9 +3294,10 @@ def process_video_file(video_path):
                 if len(t_mp) <= 100:
                     return t_mp
         mode_suffix = "Live Comms" if has_live_commentary else "No Commentary"
-        if p_int == 1:
-            return f"{game_title} - Part 1: {sub_val} | {badge} {mode_suffix}"
-        return f"{game_title} - {sub_val} (Part {part_num}) | {badge} {mode_suffix}"
+        is_gta_hook = "grand theft auto" in game_title.lower() or "gta" in game_title.lower()
+        if p_int >= 2 or is_gta_hook:
+            return format_hook_first_episode_title(game_title, sub_val, part_num, badge, has_live_commentary=has_live_commentary)
+        return f"{game_title} - Part 1: {sub_val} | {badge} {mode_suffix}"
 
     full_title = _build_episode_title(subtitle)
 
@@ -3897,7 +3934,7 @@ def process_video_file(video_path):
             f"{hashtags}"
         )
 
-    from youtube_uploader import sanitize_youtube_title, sanitize_youtube_description, sanitize_youtube_tags
+    from youtube_uploader import is_core_pillar_game, sanitize_youtube_title, sanitize_youtube_description, sanitize_youtube_tags
     full_title = sanitize_youtube_title(full_title, max_chars=100)
     description = sanitize_youtube_description(description, max_bytes=4750)
     tag_list = sanitize_youtube_tags(tag_list)
@@ -3913,6 +3950,7 @@ def process_video_file(video_path):
         "tags": tag_list,
         "category_id": "20",
         "privacy_status": "private",
+        "notify_subscribers": is_core_pillar_game(game_title),
         "scheduled_time": pub_iso,
         "scheduled_iso": pub_iso,
         "scheduled_date": pub_date,
@@ -4499,9 +4537,17 @@ def process_staged_package(pkg_path):
     else:
         chunk_bytes = 20 * 1024 * 1024   # 20 MB
 
+    from youtube_uploader import is_core_pillar_game
+    should_notify = (
+        bool(pkg.get("notify_subscribers"))
+        if "notify_subscribers" in pkg
+        else is_core_pillar_game(game_title)
+    )
+    if not should_notify:
+        logger.info(f"🔕 [PILLAR GUARD] Uploading off-pillar episode with notifySubscribers=False: {full_title[:55]}")
     logger.info(f"⚡ Initializing adaptive resumable upload: Chunk = {chunk_bytes // (1024*1024)} MB (File = {file_size / (1024*1024*1024):.2f} GB)")
     media = MediaFileUpload(dest_path, chunksize=chunk_bytes, resumable=True)
-    req = yt.videos().insert(part="snippet,status,localizations", body=body, media_body=media)
+    req = yt.videos().insert(part="snippet,status,localizations", body=body, media_body=media, notifySubscribers=should_notify)
 
     response = None
     last_p = 0
@@ -5457,9 +5503,11 @@ def upload_pending_shorts_from_queue(max_uploads=3):
                     "selfDeclaredMadeForKids": False
                 }
             }
+            from youtube_uploader import is_core_pillar_game
+            short_notify = is_core_pillar_game(item.get("game") or item.get("title") or "")
             logger.info(f"🚀 [AUTONOMOUS SHORT UPLOAD] Uploading '{item['title']}' for slot {pub_at} via {chosen_token}...")
             media = MediaFileUpload(f_path, chunksize=20 * 1024 * 1024, resumable=True)
-            req = yt.videos().insert(part="snippet,status", body=body, media_body=media)
+            req = yt.videos().insert(part="snippet,status", body=body, media_body=media, notifySubscribers=short_notify)
             resp = None
             while resp is None:
                 _, resp = req.next_chunk()

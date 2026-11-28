@@ -107,6 +107,7 @@ Every thumbnail generated across the channel must follow the **Full-Bleed Collec
     - `_find_natural_split_boundary()` incorporates `PySceneDetect` cut-transition scanning, while `build_tight_action_arc_cut()` builds separate `auto-editor` Two-Tier story/boss cuts without altering uncut archival masters.
     - Seamless Zero-Distortion Audio: `remove_music_in_window()` uses exact `sin^2+cos^2==1` OLA, DC-offset matching, 0.65s raised-cosine edge blends, and `_soft_limit_peaks_f32()`; multi-segment splices apply 40ms `qsin` audio micro-fades verified by `verify_audio_seamlessness()`.
     - GitHub Actions CI enforces `ruff` (`F821,E9`), `py_compile`, channel standards, and `gitleaks` secret scanning on every push.
+  - **Browse CTR, Pillar Protection & Gateway Formats**: `format_hook_first_episode_title()` front-loads quest/heist hooks for GTA VI and flagship non-AFK episodes (while preserving AFK Journey original dates); `is_core_pillar_game()` sets `notifySubscribers=False` on one-off random games; `thumbnail_studio.py` renders borderless Variant B close-up alternates for Studio Test & Compare; `build_standalone_gateway_episode()` produces 3–12 minute standalone Boss/Mission Gateway cuts.
   - **Browse-CTR Collector Poster Typography**: `format_collector_poster_subtitle()` enforces concise 3–5 word Line-2 focal subtitles (`max_chars=36`, `max_words=5`).
 
 ---
