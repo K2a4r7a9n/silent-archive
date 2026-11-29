@@ -57,6 +57,8 @@ SHIELD_COMMENT_TAG = "sa_music_shield_v3"
 LEGACY_SHIELD_TAGS = ("sa_music_shield_v1", "sa_music_shield_v2")
 MASTER_COMMENT_TAG = "sa_audio_mastered_v4"
 COPYRIGHT_SHIELD_SERIES = ("grand theft auto", "gta vi", "gta 6", "gtavi", "gta6")
+AUDIO_SEPARATOR_MODEL_DIR = os.path.join(BASE_DIR, "models", "audio_separator")
+BS_ROFORMER_BACKUP_MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
 
 DETECT_STRIDE_SAMPLES = CHUNK_SAMPLES  # 8.0s contiguous zero-gap scan (0 blind spots)
 REMOVE_HOP_SAMPLES = 6 * SAMPLE_RATE   # 6.0s hop (2.0s overlap-add)
@@ -982,6 +984,88 @@ def _soft_limit_peaks_f32(stereo: np.ndarray, knee: float = 0.90, ceiling: float
     return out
 
 
+def separate_residual_music_bs_roformer(
+    stereo_win: np.ndarray,
+    sample_rate: int = SAMPLE_RATE,
+    model_filename: str = BS_ROFORMER_BACKUP_MODEL,
+    model_dir: str = AUDIO_SEPARATOR_MODEL_DIR,
+    blend_edges: bool = True,
+) -> Tuple[np.ndarray, dict]:
+    """
+    Optional BS-RoFormer backup vocal/stem isolator (`python-audio-separator`) invoked only when
+    BandIt v2 leaves residual music windows > `-46 dBFS`. Isolates clean foreground audio,
+    removes DC offset, crossfades 0.65s edges, and soft-limits peaks transparently.
+    """
+    was_samples_first = stereo_win.ndim == 2 and stereo_win.shape[1] == 2 and stereo_win.shape[0] != 2
+    buf_2n = np.ascontiguousarray(stereo_win.T if was_samples_first else stereo_win, dtype=np.float32)
+    n_samples = buf_2n.shape[1] if buf_2n.ndim == 2 else 0
+    if n_samples < int(sample_rate):
+        return stereo_win, {"engine": "bs_roformer", "model": model_filename, "applied": False, "reason": "window_too_short"}
+
+    try:
+        import soundfile as sf
+        from scipy.signal import resample_poly
+        from audio_separator.separator import Separator
+    except Exception as imp_err:
+        return stereo_win, {"engine": "bs_roformer", "model": model_filename, "applied": False, "error": str(imp_err)}
+
+    os.makedirs(model_dir, exist_ok=True)
+    tmp_bs = tempfile.mkdtemp(prefix="sa_bs_roformer_")
+    try:
+        in_wav = os.path.join(tmp_bs, "mix_input.wav")
+        sf.write(in_wav, buf_2n.T, int(sample_rate), subtype="FLOAT")
+
+        sep = Separator(output_dir=tmp_bs, model_file_dir=model_dir, output_format="WAV")
+        sep.load_model(model_filename=model_filename)
+        out_files = sep.separate(in_wav) or []
+
+        voc_path = None
+        for fp in out_files:
+            cand = fp if os.path.isabs(fp) else os.path.join(tmp_bs, fp)
+            if os.path.exists(cand) and "vocal" in os.path.basename(cand).lower():
+                voc_path = cand
+                break
+        if not voc_path and out_files:
+            cand0 = out_files[0] if os.path.isabs(out_files[0]) else os.path.join(tmp_bs, out_files[0])
+            if os.path.exists(cand0):
+                voc_path = cand0
+        if not voc_path:
+            return stereo_win, {"engine": "bs_roformer", "model": model_filename, "applied": False, "error": "no_output_stem"}
+
+        stem_data, stem_sr = sf.read(voc_path, dtype="float32", always_2d=True)
+        stem_2n = stem_data.T.astype(np.float32, copy=False)
+        if stem_2n.shape[0] == 1:
+            stem_2n = np.repeat(stem_2n, 2, axis=0)
+        elif stem_2n.shape[0] > 2:
+            stem_2n = stem_2n[:2]
+
+        if int(stem_sr) != int(sample_rate):
+            g_sr = math.gcd(int(sample_rate), int(stem_sr))
+            stem_2n = resample_poly(stem_2n, int(sample_rate) // g_sr, int(stem_sr) // g_sr, axis=1).astype(np.float32, copy=False)
+
+        if stem_2n.shape[1] < n_samples:
+            stem_2n = np.pad(stem_2n, ((0, 0), (0, n_samples - stem_2n.shape[1])), mode="constant")
+        elif stem_2n.shape[1] > n_samples:
+            stem_2n = stem_2n[:, :n_samples]
+
+        # Neutralize DC offset & blend boundaries with 0.65s raised-cosine fades
+        stem_2n = stem_2n - np.mean(stem_2n, axis=1, keepdims=True)
+        if blend_edges:
+            edge_n = min(int(0.65 * sample_rate), n_samples // 4)
+            if edge_n > 32:
+                ramp = (0.5 - 0.5 * np.cos(np.pi * np.linspace(0.0, 1.0, edge_n, dtype=np.float32)))[None, :]
+                stem_2n[:, :edge_n] = (1.0 - ramp) * buf_2n[:, :edge_n] + ramp * stem_2n[:, :edge_n]
+                stem_2n[:, -edge_n:] = ramp * buf_2n[:, -edge_n:] + (1.0 - ramp) * stem_2n[:, -edge_n:]
+
+        stem_2n = _soft_limit_peaks_f32(stem_2n, knee=0.90, ceiling=0.96)
+        out_arr = np.ascontiguousarray(stem_2n.T if was_samples_first else stem_2n, dtype=np.float32)
+        return out_arr, {"engine": "bs_roformer", "model": model_filename, "applied": True}
+    except Exception as bs_err:
+        return stereo_win, {"engine": "bs_roformer", "model": model_filename, "applied": False, "error": str(bs_err)[:180]}
+    finally:
+        shutil.rmtree(tmp_bs, ignore_errors=True)
+
+
 def remove_music_in_window(
     stereo_win: np.ndarray,
     win_start_sec: float,
@@ -1672,6 +1756,7 @@ def strip_copyrighted_music_from_video(
     skip_voice_lift: Optional[bool] = None,
     target_lufs: float = -14.2,
     max_gain_db: float = 22.0,
+    enable_bs_roformer_backup: bool = True,
 ) -> dict:
     """
     Unified 3-Track Independence Audio Pipeline (v3):
@@ -2096,6 +2181,7 @@ def strip_copyrighted_music_from_video(
         else:
             spans_to_audit = post_audit_spans
 
+        bs_ran = 0
         if spans_to_audit:
             post_res_w, post_res_s = scan_music_timeline(
                 final_stereo,
@@ -2134,6 +2220,33 @@ def strip_copyrighted_music_from_video(
                     final_residual_count = len(chk_res_w)
                     final_max_residual_db = float(chk_res_s.get("max_music_db", final_max_residual_db))
                     cur_w = chk_res_w
+                if final_residual_count > 0 and enable_bs_roformer_backup and cur_w:
+                    bs_ran = 0
+                    for bw in cur_w:
+                        b0 = max(0, int(round(max(0.0, float(bw["start"]) - 1.5) * SAMPLE_RATE)))
+                        b1 = min(final_stereo.shape[1], int(round(min(dur_total, float(bw["end"]) + 1.5) * SAMPLE_RATE)))
+                        if (b1 - b0) >= SAMPLE_RATE:
+                            bs_clean, bs_info = separate_residual_music_bs_roformer(final_stereo[:, b0:b1], sample_rate=SAMPLE_RATE)
+                            if bs_info.get("applied"):
+                                final_stereo[:, b0:b1] = bs_clean
+                                bs_ran += 1
+                    if bs_ran > 0:
+                        passes_run += 1
+                        final_stereo = _soft_limit_peaks_f32(final_stereo, knee=0.90, ceiling=0.96)
+                        chk_bs_w, chk_bs_s = scan_music_timeline(
+                            final_stereo,
+                            recognize_tracks=False,
+                            prospective_gain_db=0.0,
+                            min_run_sec=2,
+                            bridge_gap_sec=4,
+                            merge_gap_sec=6.0,
+                            pad_sec=2.0,
+                            scan_intervals=[(max(0.0, pw["start"] - 2.0), min(dur_total, pw["end"] + 2.0)) for pw in cur_w],
+                            audit_mode=True,
+                            check_side=True,
+                        )
+                        final_residual_count = len(chk_bs_w)
+                        final_max_residual_db = float(chk_bs_s.get("max_music_db", final_max_residual_db))
             else:
                 final_residual_count = 0
 
@@ -2237,6 +2350,7 @@ def strip_copyrighted_music_from_video(
                 "passes_run": passes_run,
                 "residual_windows_above_46db": int(final_residual_count),
                 "max_residual_music_db": round(float(final_max_residual_db), 2),
+                "bs_roformer_backup_windows": int(bs_ran),
             },
             "mastering": {
                 "status": "mastered",

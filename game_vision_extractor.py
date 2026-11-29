@@ -637,5 +637,132 @@ def extract_game_ground_truth(keyframes, game_title, temp_dir, use_gemini_vision
 
     return summary
 
+
+def _regex_fallback_game_entities(raw_text: str, game_title: str = "") -> dict:
+    """Deterministic fallback extractor for quests, bosses, mail/guild updates, redemption codes, and patch notes."""
+    text_clean = re.sub(r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b", "Playthrough", raw_text or "")
+    codes = sorted(set(re.findall(r"\b(?=[A-Z0-9]{6,18}\b)(?=.*\d)[A-Z0-9]{6,18}\b", text_clean)))
+    mail_hits, patch_hits, boss_hits = [], [], []
+    for raw_ln in re.split(r"[\r\n|;]+", text_clean):
+        ln = clean_extracted_text(raw_ln)
+        if not ln:
+            continue
+        low = ln.lower()
+        if any(k in low for k in ("mail", "guild", "alliance", "league", "compensation", "reward", "gift")):
+            mail_hits.append(ln)
+        if any(k in low for k in ("patch", "hotfix", "update v", "version ", "balance")):
+            patch_hits.append(ln)
+        if any(k in low for k in ("boss", "lord ", "king ", "warden", "titan", "dragon", "queen")):
+            boss_hits.append(ln)
+    return {
+        "engine": "regex_fallback",
+        "game_title": clean_extracted_text(game_title),
+        "quests": [],
+        "bosses": list(dict.fromkeys(boss_hits))[:6],
+        "locations": [],
+        "mail_or_guild_updates": list(dict.fromkeys(mail_hits))[:6],
+        "redemption_codes": codes[:8],
+        "patch_notes": list(dict.fromkeys(patch_hits))[:6],
+        "spans": [],
+    }
+
+
+def extract_grounded_game_entities_langextract(
+    raw_text: str,
+    game_title: str = "",
+    model_id: str = "gemini-2.5-flash",
+) -> dict:
+    """
+    Extracts source-grounded gameplay metadata (`quest`, `boss`, `location`, `mail_or_guild_update`,
+    `redemption_code`, `patch_note`) via Google's `langextract`, enforcing 0% forbidden terms and
+    falling back deterministically to regex extraction if offline or unkeyed.
+    """
+    sanitized_in = re.sub(r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b", "Playthrough", str(raw_text or ""))
+    if not sanitized_in.strip():
+        return _regex_fallback_game_entities("", game_title=game_title)
+
+    api_key = load_gemini_key()
+    try:
+        import langextract as lx
+    except Exception:
+        return _regex_fallback_game_entities(sanitized_in, game_title=game_title)
+
+    if not api_key:
+        return _regex_fallback_game_entities(sanitized_in, game_title=game_title)
+
+    prompt = (
+        "Extract grounded entities in order of appearance using exact text spans from the input. "
+        "Allowed classes: quest, boss, location, mail_or_guild_update, redemption_code, patch_note. "
+        "Do not paraphrase or invent text not present in the source."
+    )
+    examples = [
+        lx.data.ExampleData(
+            text=(
+                "Quest: Shadows Over Ryke's Bastion | Location: Vaduso Mountains | "
+                "Boss: Cryo Titan Vorak | Mail Notice: Guild Clash Rewards claimed | "
+                "Gift Code: AFKJOURNEY2026 | Patch 1.4.2 Balance Update live."
+            ),
+            extractions=[
+                lx.data.Extraction(extraction_class="quest", extraction_text="Shadows Over Ryke's Bastion"),
+                lx.data.Extraction(extraction_class="location", extraction_text="Vaduso Mountains"),
+                lx.data.Extraction(extraction_class="boss", extraction_text="Cryo Titan Vorak"),
+                lx.data.Extraction(extraction_class="mail_or_guild_update", extraction_text="Guild Clash Rewards claimed"),
+                lx.data.Extraction(extraction_class="redemption_code", extraction_text="AFKJOURNEY2026"),
+                lx.data.Extraction(extraction_class="patch_note", extraction_text="Patch 1.4.2 Balance Update"),
+            ],
+        )
+    ]
+
+    try:
+        annotated = lx.extract(
+            text_or_documents=sanitized_in,
+            prompt_description=prompt,
+            examples=examples,
+            model_id=model_id,
+            api_key=api_key,
+            extraction_passes=1,
+            max_char_buffer=1500,
+        )
+        out = {
+            "engine": "langextract",
+            "game_title": clean_extracted_text(game_title),
+            "quests": [],
+            "bosses": [],
+            "locations": [],
+            "mail_or_guild_updates": [],
+            "redemption_codes": [],
+            "patch_notes": [],
+            "spans": [],
+        }
+        cls_map = {
+            "quest": "quests",
+            "boss": "bosses",
+            "location": "locations",
+            "mail_or_guild_update": "mail_or_guild_updates",
+            "redemption_code": "redemption_codes",
+            "patch_note": "patch_notes",
+        }
+        docs = annotated if isinstance(annotated, list) else [annotated]
+        for doc in docs:
+            for ext in getattr(doc, "extractions", None) or []:
+                e_cls = str(getattr(ext, "extraction_class", "") or "").strip().lower()
+                e_txt = clean_extracted_text(str(getattr(ext, "extraction_text", "") or ""))
+                if not e_txt or e_cls not in cls_map:
+                    continue
+                bucket = out[cls_map[e_cls]]
+                if e_txt not in bucket:
+                    bucket.append(e_txt)
+                ci = getattr(ext, "char_interval", None)
+                out["spans"].append({
+                    "class": e_cls,
+                    "text": e_txt,
+                    "start": getattr(ci, "start_pos", None) if ci else None,
+                    "end": getattr(ci, "end_pos", None) if ci else None,
+                })
+        return out
+    except Exception:
+        return _regex_fallback_game_entities(sanitized_in, game_title=game_title)
+
+
 if __name__ == "__main__":
     print("In-Game Vision & OCR Extractor initialized successfully.")

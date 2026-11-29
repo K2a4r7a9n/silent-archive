@@ -1106,6 +1106,24 @@ def run_all_invariant_checks() -> int:
     if "crop((32, 32" not in ts_src_ab:
         fail("thumbnail_studio.py missing borderless Variant B conceptual A/B crop logic!")
 
+    # 9.19 Tier 3 Upgrades (langextract, BS-RoFormer Backup, Remotion Motion Studio)
+    import game_vision_extractor as gve_mod
+    if not hasattr(gve_mod, "extract_grounded_game_entities_langextract"):
+        fail("game_vision_extractor.py missing extract_grounded_game_entities_langextract()!")
+    try:
+        import langextract as _lx_chk  # noqa: F401
+    except Exception as _lx_e:
+        fail(f"langextract failed to import: {_lx_e}")
+    if not hasattr(cms, "separate_residual_music_bs_roformer"):
+        fail("copyright_music_shield.py missing separate_residual_music_bs_roformer()!")
+    try:
+        from audio_separator.separator import Separator as _Sep_chk  # noqa: F401
+    except Exception as _sep_e:
+        fail(f"audio_separator failed to import: {_sep_e}")
+    import remotion_motion_engine as rme_mod
+    if not rme_mod.is_remotion_ready():
+        fail("remotion_motion_engine.is_remotion_ready() returned False!")
+
     ok("Section 9 verified: 5-Pillar Audio/Video, Ambiance Archive Mode, Story-RPG Comms Guard, Zero-Filler Shorts Gate, Copy Variety, Mail/Codes/Patch Notes, 5 High-ROI Algorithm Upgrades & Studio-Grade Growth/Production Lock")
 
     print("\n" + "=" * 68)

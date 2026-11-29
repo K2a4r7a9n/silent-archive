@@ -967,6 +967,12 @@ def apply_endscreen_blueprint_studio(
                 es_btn.evaluate("el => Boolean(el.disabled || el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true')")
             )
             if is_es_disabled:
+                try:
+                    es_btn.scroll_into_view_if_needed(timeout=2000)
+                    es_btn.hover(force=True, timeout=2000)
+                    time.sleep(0.5)
+                except Exception:
+                    pass
                 side_txt = (pg.evaluate("() => (document.body ? document.body.innerText : '')") or "").lower()
                 if "unsupported aspect" in side_txt:
                     return {"video_id": video_id, "checked_at": checked_at, "status": "endscreen_unsupported_aspect_ratio", "applied": False, "permanent_skip": True}

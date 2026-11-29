@@ -1,0 +1,19 @@
+{
+  "name": "silent-archive-remotion-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Collector-aesthetic transparent motion overlays for The Silent Game Archive",
+  "scripts": {
+    "build": "remotion bundle src/index.ts"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "typescript": "^5.6.3"
+  }
+}

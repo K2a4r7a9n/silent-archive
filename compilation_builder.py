@@ -245,6 +245,7 @@ def select_peak_supercut_window(
     base_dir: str = None,
     target_clip_sec: float = 120.0,
     allow_fallback: bool = True,
+    snap_scene: bool = False,
 ) -> tuple:
     """
     Selects the highest-excitement `(start_sec, clip_len)` window (`75s..150s`) for a
@@ -265,6 +266,8 @@ def select_peak_supercut_window(
     is_scenic = _is_scenic_or_filler_episode(part_info)
 
     def _maybe_snap_scene(ts_val: float) -> float:
+        if not snap_scene:
+            return round(ts_val, 2)
         vp = part_info.get("path")
         if not vp or not os.path.exists(vp):
             return round(ts_val, 2)
@@ -368,7 +371,12 @@ def build_boss_action_supercut(game_title, parts_list, output_dir, vol_num=1, re
         part_no = p.get("part", idx)
 
         start_sec, clip_len = select_peak_supercut_window(
-            p, game_title, base_dir=base_dir, target_clip_sec=120.0, allow_fallback=not require_verified_peaks
+            p,
+            game_title,
+            base_dir=base_dir,
+            target_clip_sec=120.0,
+            allow_fallback=not require_verified_peaks,
+            snap_scene=bool(vid_path and os.path.exists(vid_path)),
         )
         if start_sec is None or clip_len <= 0:
             continue
