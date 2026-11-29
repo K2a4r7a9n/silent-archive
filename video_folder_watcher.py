@@ -1620,6 +1620,8 @@ def get_channel_standard_schedule_slot(game_title, is_compilation=False, content
                     if isinstance(data, dict) else []
                 )
                 for it in items:
+                    if isinstance(it, dict) and it.get("status") == "retired_rigid_supercut":
+                        continue
                     st = it.get("scheduled_time") or it.get("publish_at") or it.get("publish_iso") or it.get("scheduled_iso")
                     if not st:
                         continue
@@ -1715,27 +1717,32 @@ def get_channel_standard_schedule_slot(game_title, is_compilation=False, content
             candidate_dt += timedelta(days=1)
 
     elif is_priority_launch_game(game_title):
-        # Launch Priority #1 (Grand Theft Auto VI): Same-day launch scheduling (>= 2026-11-19 00:15 NY),
-        # up to 8 parts/day spaced 2 hours apart on 15-minute boundaries, ignoring non-GTA queue congestion.
-        launch_floor_ny = datetime(2026, 11, 19, 0, 15, tzinfo=tz_ny)
-        earliest_ny = max(launch_floor_ny, now_ny + timedelta(minutes=30))
-        if last_series_dt and (last_series_dt + timedelta(hours=2)) > earliest_ny:
-            slot_ny = last_series_dt + timedelta(hours=2)
-        else:
-            slot_ny = earliest_ny
-        rem_min = slot_ny.minute % 15
-        if rem_min != 0 or slot_ny.second > 0 or slot_ny.microsecond > 0:
-            slot_ny = (slot_ny + timedelta(minutes=(15 - rem_min) if rem_min else 15)).replace(second=0, microsecond=0)
-        else:
-            slot_ny = slot_ny.replace(second=0, microsecond=0)
-        while len(series_daily_hours.get((slot_ny.strftime("%Y-%m-%d"), target_norm), [])) >= 8:
-            slot_ny = (slot_ny + timedelta(days=1)).replace(hour=0, minute=15, second=0, microsecond=0)
-        candidate_dt = slot_ny
+        # Flagship Launch (Grand Theft Auto VI): Clean 1/day at prime 14:30 NY (17:30 NY fallback)
+        # on the earliest future day with 0 existing GTA VI slots and < 2 total long-form uploads.
+        gta_windows = [(14, 30), (17, 30), (13, 30), (21, 0)]
+        probe_d = max(
+            candidate_dt,
+            (now_ny + timedelta(minutes=30)).replace(hour=0, minute=0, second=0, microsecond=0),
+        )
+        chosen_gta = None
+        for _ in range(180):
+            d_str = probe_d.strftime("%Y-%m-%d")
+            existing_gta_hrs = series_daily_hours.get((d_str, target_norm), [])
+            total_day_slots = len(set(all_daily_hours.get(d_str, [])))
+            if len(existing_gta_hrs) < 1 and total_day_slots < 2:
+                for hr_c, min_c in gta_windows:
+                    slot_dt = probe_d.replace(hour=hr_c, minute=min_c, second=0, microsecond=0)
+                    if (d_str, hr_c) not in occupied_slots and slot_dt > now_ny + timedelta(minutes=30):
+                        if not last_series_dt or slot_dt > last_series_dt:
+                            chosen_gta = slot_dt
+                            break
+                if chosen_gta:
+                    break
+            probe_d += timedelta(days=1)
+        candidate_dt = chosen_gta or (now_ny + timedelta(days=1)).replace(hour=14, minute=30, second=0, microsecond=0)
 
     elif is_afk:
-        # AFK Journey: Priority Catch-Up Mode when content_dt is from an earlier date (up to 2 parts/day
-        # across Afternoon 13:30 / 17:30 NY + Evening 19:00 / 21:00 NY so backlog drops release as close
-        # to their recording date as possible).
+        # AFK Journey: Max 1 part/day and max 2 long-form uploads/day total so episodes don't self-cannibalize.
         is_catchup_afk = False
         if content_dt:
             try:
@@ -1747,7 +1754,7 @@ def get_channel_standard_schedule_slot(game_title, is_compilation=False, content
         while True:
             d_str = candidate_dt.strftime("%Y-%m-%d")
             existing_afk_hrs = series_daily_hours.get((d_str, "afk_journey"), [])
-            if len(existing_afk_hrs) < 2 and len(set(all_daily_hours.get(d_str, []))) < 4:
+            if len(existing_afk_hrs) < 1 and len(set(all_daily_hours.get(d_str, []))) < 2:
                 chosen_slot = None
                 for hr_c, min_c in afk_windows:
                     # Treat 19:00 and 21:00 as the same evening anchor unless catching up on a 2-part day
@@ -1771,7 +1778,7 @@ def get_channel_standard_schedule_slot(game_title, is_compilation=False, content
         # - Call of Duty MP & DMZ Dedicated Fast-Track Lane: (11:30, 15:30, 09:00, 17:30 NY) — never starved by Indie/PlinkIdle!
         # - Indie / Variety (PlinkIdle, Shred Dead): (13:30, 17:30, 09:00 NY)
         # - Evening AFK Journey Anchor: (19:00 / 21:00 NY)
-        max_parts_per_day_for_series = 2
+        max_parts_per_day_for_series = 1
         min_hour_gap_same_series = 4
 
         if is_mp_or_dmz:
@@ -1801,7 +1808,7 @@ def get_channel_standard_schedule_slot(game_title, is_compilation=False, content
             d_str = candidate_dt.strftime("%Y-%m-%d")
             existing_series_hrs = series_daily_hours.get((d_str, target_norm), [])
             total_day_slots = len(set(all_daily_hours.get(d_str, [])))
-            max_day_slots = 6 if (is_mp_or_dmz or series_daily_hours.get((d_str, "afk_journey"))) else 4
+            max_day_slots = 2
 
             if len(existing_series_hrs) < max_parts_per_day_for_series and total_day_slots < max_day_slots:
                 chosen_slot = None
@@ -5219,10 +5226,10 @@ def reconcile_past_due_queue_schedules() -> int:
     return updated
 
 
-def upload_pending_shorts_from_queue(max_uploads=3):
+def upload_pending_shorts_from_queue(max_uploads=2):
     """
-    Autonomously uploads 'ready_for_upload' Shorts from shorts_schedule.json (3 Shorts/day cadence:
-    17:00, 20:30, 23:30 UTC) with automatic priority preemption so flagship GTA VI and winner series
+    Autonomously uploads 'ready_for_upload' Shorts from shorts_schedule.json (2 Shorts/day cadence:
+    17:00 & 23:30 UTC) with automatic priority preemption so flagship GTA VI and winner series
     bump older lower-priority backlog Shorts back into later slots.
     """
     global ACTIVE_TOKEN_NAME
@@ -5265,7 +5272,7 @@ def upload_pending_shorts_from_queue(max_uploads=3):
         return 0
 
     today_utc_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    max_daily_shorts = 3
+    max_daily_shorts = 2
     daily_cap_file = os.path.join(QUEUE_DIR, ".shorts_upload_daily_cap.json")
     daily_uploaded_today = 0
     try:
@@ -5277,8 +5284,8 @@ def upload_pending_shorts_from_queue(max_uploads=3):
     except Exception:
         daily_uploaded_today = 0
 
-    # Reserve at least 2 guaranteed daily Short upload slots (3/3 when GTA VI Shorts are ready) BEFORE yielding to long-form!
-    reserved_daily_floor = 3 if has_gta_ready_short else 2
+    # Reserve at least 1 guaranteed daily Short upload slot (2/2 when GTA VI Shorts are ready) BEFORE yielding to long-form!
+    reserved_daily_floor = 2 if has_gta_ready_short else 1
     if daily_uploaded_today >= max_daily_shorts:
         return 0
 
@@ -5447,7 +5454,7 @@ def upload_pending_shorts_from_queue(max_uploads=3):
                     if s.get("status") in ("scheduled", "ready_for_upload") and s.get("release_date")
                 }
                 earliest_open = None
-                slot_hours = [(20, 30), (23, 30), (17, 0)] if is_priority_launch_game(item.get("game", "")) else [(17, 0), (20, 30), (23, 30)]
+                slot_hours = [(23, 30), (17, 0)] if is_priority_launch_game(item.get("game", "")) else [(17, 0), (23, 30)]
                 start_day = now_utc.date()
                 for d_off in range(180):
                     cand_day = start_day + timedelta(days=d_off)
@@ -6445,7 +6452,7 @@ def run_watcher_loop():
                 # SHORTS-FIRST PRIORITY: Always run daily Shorts before long-form backlogs so Shorts never starve
                 if _read_queue_cooldown(".yt_upload_cooldown.json") == 0:
                     try:
-                        upload_pending_shorts_from_queue(max_uploads=3)
+                        upload_pending_shorts_from_queue(max_uploads=2)
                     except Exception as sh_pre_err:
                         logger.warning(f"Priority daily Short upload check note: {sh_pre_err}")
 

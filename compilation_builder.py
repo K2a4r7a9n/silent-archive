@@ -227,14 +227,32 @@ _PEAK_ACTION_KWS = (
     "climax", "finale", "elite", "shootout", "escape", "raid",
 )
 
+_SCENIC_SKIP_KWS = (
+    "ambience", "ambiance", "river views", "waterfront views", "waterfront deck",
+    "day to night", "safehouse views", "social media browsing", "workout", "haircut",
+)
 
-def select_peak_supercut_window(part_info: dict, game_title: str, base_dir: str = None, target_clip_sec: float = 120.0) -> tuple:
+
+def _is_scenic_or_filler_episode(part_info: dict) -> bool:
+    """Returns True when an episode's title/subtitle indicates chill/scenic/menu downtime unsuitable for action Supercuts."""
+    blob = f"{part_info.get('title', '')} {part_info.get('subtitle', '')}".lower()
+    return any(k in blob for k in _SCENIC_SKIP_KWS)
+
+
+def select_peak_supercut_window(
+    part_info: dict,
+    game_title: str,
+    base_dir: str = None,
+    target_clip_sec: float = 120.0,
+    allow_fallback: bool = True,
+) -> tuple:
     """
     Selects the highest-excitement `(start_sec, clip_len)` window (`75s..150s`) for a
     10-15 minute Discovery Supercut:
       1. Scored `viral_score >= 8` peak timestamps from `shorts_schedule.json`
-      2. Action/Boss/Heist/Chase chapter timestamps from `part_info['chapters']`
-      3. Safe mid-episode fallback (`dur * 0.55`)
+      2. Action/Boss/Heist/Chase chapter (or subtitle) match
+      3. Optional scene-boundary snap within ±10s when local video exists
+      4. When `allow_fallback=False`, returns `(None, 0.0)` instead of arbitrary mid-episode cuts.
     """
     import re
     dur = float(part_info.get("duration") or 1800.0)
@@ -244,6 +262,22 @@ def select_peak_supercut_window(part_info: dict, game_title: str, base_dir: str 
 
     part_no = part_info.get("part")
     bdir = base_dir or os.path.dirname(os.path.abspath(__file__))
+    is_scenic = _is_scenic_or_filler_episode(part_info)
+
+    def _maybe_snap_scene(ts_val: float) -> float:
+        vp = part_info.get("path")
+        if not vp or not os.path.exists(vp):
+            return round(ts_val, 2)
+        try:
+            from video_editor import detect_scene_boundaries_window
+            bounds = detect_scene_boundaries_window(vp, max(0.0, ts_val - 10.0), ts_val + 10.0)
+            if bounds:
+                nearest = min(bounds, key=lambda b: abs(b - ts_val))
+                if abs(nearest - ts_val) <= 10.0 and 15.0 <= nearest < (dur - clip_len - 10.0):
+                    return round(float(nearest), 2)
+        except Exception:
+            pass
+        return round(ts_val, 2)
 
     # Priority 1: AI-scored Shorts peak timestamp for this game + part
     sched_p = os.path.join(bdir, "shorts_schedule.json")
@@ -255,19 +289,24 @@ def select_peak_supercut_window(part_info: dict, game_title: str, base_dir: str 
             for s in s_items:
                 sg = re.sub(r"[^a-z0-9]", "", str(s.get("game") or "").lower())
                 sp = int(float(s.get("part") or -1)) if s.get("part") is not None else -1
-                if sg == g_norm and sp == int(float(part_no)) and float(s.get("viral_score") or 0) >= 8:
+                v_score = float(s.get("viral_score") or 0)
+                if sg == g_norm and sp == int(float(part_no)) and v_score >= (8.5 if (is_scenic and not allow_fallback) else 8.0):
                     ts_p = float(s.get("parent_timestamp_sec") or 0)
                     if ts_p >= 15.0:
-                        scored.append((float(s.get("viral_score") or 8), ts_p))
+                        scored.append((v_score, ts_p))
             if scored:
                 scored.sort(reverse=True)
                 best_ts = max(15.0, min(dur - clip_len - 10.0, scored[0][1] - 15.0))
-                return round(best_ts, 2), round(clip_len, 2)
+                return _maybe_snap_scene(best_ts), round(clip_len, 2)
         except Exception:
             pass
 
+    if not allow_fallback and is_scenic:
+        return (None, 0.0)
+
     # Priority 2: Action / Boss / Heist / Chase chapter match
-    for ch in (part_info.get("chapters") or []):
+    chapters = part_info.get("chapters") or []
+    for ch in chapters:
         ch_str = ch.get("title", "") if isinstance(ch, dict) else str(ch)
         ch_ts = None
         if isinstance(ch, dict) and ch.get("timestamp"):
@@ -283,18 +322,27 @@ def select_peak_supercut_window(part_info: dict, game_title: str, base_dir: str 
                 segs = [int(x) for x in raw_ts.split(":")]
                 ch_ts = (segs[0] * 3600 + segs[1] * 60 + segs[2]) if len(segs) == 3 else (segs[0] * 60 + segs[1])
                 if 15.0 <= ch_ts < (dur - clip_len - 10.0):
-                    return round(float(ch_ts), 2), round(clip_len, 2)
+                    return _maybe_snap_scene(float(ch_ts)), round(clip_len, 2)
             except Exception:
                 continue
 
+    sub_low = str(part_info.get("subtitle") or "").lower()
+    if any(k in sub_low for k in _PEAK_ACTION_KWS):
+        sub_ts = max(15.0, min(dur - clip_len - 10.0, dur * 0.45))
+        return _maybe_snap_scene(sub_ts), round(clip_len, 2)
+
+    if not allow_fallback:
+        return (None, 0.0)
+
     fallback_st = max(15.0, min(dur - clip_len - 10.0, dur * 0.55))
-    return round(fallback_st, 2), round(clip_len, 2)
+    return _maybe_snap_scene(fallback_st), round(clip_len, 2)
 
 
-def build_boss_action_supercut(game_title, parts_list, output_dir, vol_num=1):
+def build_boss_action_supercut(game_title, parts_list, output_dir, vol_num=1, require_verified_peaks=True):
     """
-    Extracts peak Boss, Heist & Action Showcase segments from each episode in `parts_list`
-    via `select_peak_supercut_window()` into an optimal 10-15 minute high-retention Discovery Supercut.
+    Extracts verified peak Boss, Heist & Action segments from qualifying episodes in `parts_list`
+    via `select_peak_supercut_window()` into a curated 10-15 minute Discovery Supercut with
+    smooth audio/video fades and accurate Live-Comms / resolution framing.
     """
     import re
     os.makedirs(output_dir, exist_ok=True)
@@ -302,6 +350,12 @@ def build_boss_action_supercut(game_title, parts_list, output_dir, vol_num=1):
     supercut_mp4 = os.path.join(output_dir, f"supercut_{clean_slug}_Vol_{vol_num}_Bosses.mp4")
     temp_dir = os.path.join(output_dir, "temp_supercut", f"{clean_slug}_v{vol_num}")
     os.makedirs(temp_dir, exist_ok=True)
+
+    try:
+        from audio_mastering import _get_aac_encoder
+        aac_enc = _get_aac_encoder()
+    except Exception:
+        aac_enc = "aac"
 
     clip_files = []
     supercut_chapters = []
@@ -313,20 +367,35 @@ def build_boss_action_supercut(game_title, parts_list, output_dir, vol_num=1):
         sub = re.sub(r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b", "Playthrough", p.get("subtitle", f"Part {p.get('part', idx)} Climax Highlight"))
         part_no = p.get("part", idx)
 
-        start_sec, clip_len = select_peak_supercut_window(p, game_title, base_dir=base_dir, target_clip_sec=120.0)
+        start_sec, clip_len = select_peak_supercut_window(
+            p, game_title, base_dir=base_dir, target_clip_sec=120.0, allow_fallback=not require_verified_peaks
+        )
+        if start_sec is None or clip_len <= 0:
+            continue
 
         if vid_path and os.path.exists(vid_path):
             clip_out = os.path.join(temp_dir, f"boss_clip_p{part_no}.mp4")
             if not (os.path.exists(clip_out) and os.path.getsize(clip_out) > 500000):
+                fade_out_v = max(0.5, clip_len - 0.30)
+                fade_out_a = max(0.1, clip_len - 0.04)
                 cmd = [
-                    "ffmpeg", "-y",
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                     "-ss", f"{start_sec:.2f}",
                     "-t", f"{clip_len:.2f}",
                     "-i", vid_path,
-                    "-c", "copy",
-                    clip_out
+                    "-vf", f"fade=t=in:st=0:d=0.30,fade=t=out:st={fade_out_v:.2f}:d=0.30",
+                    "-af", f"afade=t=in:st=0:d=0.04:curve=qsin,afade=t=out:st={fade_out_a:.2f}:d=0.04:curve=qsin",
+                    "-c:v", "h264_videotoolbox", "-b:v", "14M",
+                    "-c:a", aac_enc, "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                    "-movflags", "+faststart",
+                    clip_out,
                 ]
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                r_enc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if r_enc.returncode != 0 or not (os.path.exists(clip_out) and os.path.getsize(clip_out) > 500000):
+                    subprocess.run(
+                        ["ffmpeg", "-y", "-ss", f"{start_sec:.2f}", "-t", f"{clip_len:.2f}", "-i", vid_path, "-c", "copy", clip_out],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
             if os.path.exists(clip_out) and os.path.getsize(clip_out) > 500000:
                 clip_files.append(clip_out)
 
@@ -340,14 +409,24 @@ def build_boss_action_supercut(game_title, parts_list, output_dir, vol_num=1):
                 esc = cpath.replace("'", "'\\''")
                 cf.write(f"file '{esc}'\n")
         subprocess.run(
-            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_file, "-c", "copy", supercut_mp4],
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_file, "-c", "copy", "-movflags", "+faststart", supercut_mp4],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
 
     gt_low = game_title.lower()
     is_mob = "afk journey" in gt_low
     is_open_world = any(k in gt_low for k in ("grand theft auto", "gta", "cyberpunk"))
-    fmt_tag = "Native Mobile 120FPS No Commentary" if is_mob else "4K 60FPS No Commentary"
+    has_live = any(
+        bool(p.get("has_live_comms")) or "live comms" in f"{p.get('title', '')} {p.get('subtitle', '')}".lower()
+        for p in parts_list
+    )
+    has_1440 = any("1440p" in f"{p.get('title', '')}".lower() for p in parts_list)
+    if is_mob:
+        fmt_tag = "Native Mobile 120FPS No Commentary"
+    elif has_live:
+        fmt_tag = "1440p 60FPS Live Comms" if has_1440 else "4K 60FPS Live Comms"
+    else:
+        fmt_tag = "4K 60FPS No Commentary"
     if is_open_world:
         sc_title = f"{game_title} - Best Chaos, Heists & Climax Moments (Vol. {vol_num}) | {fmt_tag}"[:100]
         sc_desc_lead = f"Best Chaos, Heists, Missions & Climax Highlights from {game_title} (Volume {vol_num}) in {fmt_tag}."
@@ -485,10 +564,6 @@ def check_and_stage_milestone_compilation(game_title, part_num, base_dir, playli
         print(msg)
 
     comp_meta = build_compilation(game_title, parts_list, proc_dir)
-    try:
-        build_boss_action_supercut(game_title, parts_list, proc_dir, vol_num=vol_num)
-    except Exception as sc_err:
-        print(f"[SUPERCUT NOTE] {sc_err}")
     return comp_meta
 
 
@@ -514,18 +589,50 @@ def auto_queue_peak_discovery_supercuts(
     max_supercuts: int = 1,
     min_parts: int = 4,
     dry_run: bool = False,
+    allow_when_busy: bool = False,
 ) -> dict:
     """
-    Auto-queues 10-15 minute Peak Discovery Supercuts (`build_boss_action_supercut`) for top-performing
-    closed-loop winner series (`Grand Theft Auto VI` first, then `winner_series` in `channel_growth_signals.json`,
-    excluding daily-dated `AFK Journey`) whenever >= `min_parts` local episodes exist for an unbuilt volume.
+    Auto-queues curated 10-15 minute Peak Discovery Supercuts (`build_boss_action_supercut`) for
+    top-performing closed-loop winner series (`Grand Theft Auto VI` first, then `winner_series`),
+    filtering to verified action/heist/boss episodes only and deferring whenever regular uploads
+    or recent compilations already fill the schedule.
     """
     import glob as _glob
     import re as _re
+    from datetime import datetime, timedelta, timezone
 
     bdir = base_dir or os.path.dirname(os.path.abspath(__file__))
     q_dir = os.path.join(bdir, "upload_queue")
     sig_path = os.path.join(bdir, "channel_growth_signals.json")
+
+    if not dry_run and not allow_when_busy and os.path.isdir(q_dir):
+        now_utc = datetime.now(timezone.utc)
+        near_reg_days = set()
+        recent_comp_nearby = False
+        for pf in _glob.glob(os.path.join(q_dir, "package_*.json")):
+            try:
+                pd = json.load(open(pf))
+                if pd.get("status") == "retired_rigid_supercut":
+                    continue
+                s_iso = pd.get("scheduled_iso") or pd.get("scheduled_time") or ""
+                if not s_iso:
+                    continue
+                s_dt = datetime.fromisoformat(s_iso.replace("Z", "+00:00"))
+                if pd.get("is_compilation") or pd.get("is_ambiance"):
+                    if abs((s_dt.date() - now_utc.date()).days) <= 7 and s_dt >= now_utc - timedelta(days=7):
+                        recent_comp_nearby = True
+                elif now_utc.date() <= s_dt.date() <= (now_utc + timedelta(days=4)).date():
+                    near_reg_days.add(s_dt.date())
+            except Exception:
+                pass
+        if len(near_reg_days) >= 3 or recent_comp_nearby:
+            return {
+                "status": "deferred_schedule_busy",
+                "eligible_candidates": [],
+                "queued": [],
+                "busy_future_days": len(near_reg_days),
+                "recent_comp_nearby": recent_comp_nearby,
+            }
 
     priority_series = ["Grand Theft Auto VI"]
     if os.path.exists(sig_path):
@@ -585,19 +692,25 @@ def auto_queue_peak_discovery_supercuts(
             ep_items.append({
                 "part": int(float(pd.get("part_num") or pt_no)),
                 "duration": float(pd.get("duration") or 1800.0),
+                "title": pd.get("title") or "",
+                "has_live_comms": bool(pd.get("has_live_comms")),
                 "subtitle": pd.get("dynamic_subtitle") or f"Part {pt_no} Action Highlight",
                 "chapters": pd.get("chapters") or [],
                 "path": fp,
             })
 
         ep_items.sort(key=lambda x: x["part"])
-        total_vols = len(ep_items) // int(min_parts)
+        verified_action_eps = [
+            ep for ep in ep_items
+            if select_peak_supercut_window(ep, game_title, base_dir=bdir, allow_fallback=False)[0] is not None
+        ]
+        total_vols = len(verified_action_eps) // int(min_parts)
         for v_idx in range(1, total_vols + 1):
             clean_slug = game_title.replace(" ", "_").replace(":", "")
             pkg_name = f"package_{clean_slug}_Boss_Supercut_Vol_{v_idx}.json"
             if pkg_name in existing_supercut_pkgs:
                 continue
-            chunk = ep_items[(v_idx - 1) * int(min_parts): v_idx * int(min_parts)]
+            chunk = verified_action_eps[(v_idx - 1) * int(min_parts): v_idx * int(min_parts)]
             eligible_candidates.append({
                 "game_title": game_title,
                 "volume_num": v_idx,
@@ -754,21 +867,33 @@ def _complete_supercut_package(pkg_path: str, base_dir: str = None) -> dict:
         pkg["square_card_path"] = os.path.abspath(studio_pkg["community_1_1"])
     pkg["is_collector_poster"] = True
 
-    # Schedule strictly after all existing individual parts of the same series at >= tomorrow 18:00 UTC
+    # Schedule strictly on an open future day (`18:00 UTC` / 1:00 PM EST) with NO other long-form upload
+    # and at least 7 days separation from any other non-retired compilation/supercut.
     now_utc = datetime.now(timezone.utc)
-    cand_dt = (now_utc + timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0)
     q_dir = os.path.join(bdir, "upload_queue")
+    occupied_dates = set()
+    comp_dates = []
     for fn in os.listdir(q_dir):
-        if fn.startswith(f"package_{clean_slug}_") and fn.endswith(".json"):
+        if fn.startswith("package_") and fn.endswith(".json"):
             try:
                 od = json.load(open(os.path.join(q_dir, fn)))
+                if od.get("status") == "retired_rigid_supercut":
+                    continue
                 o_iso = od.get("scheduled_iso") or od.get("scheduled_time")
-                if o_iso and not od.get("is_compilation") and not od.get("is_ambiance"):
-                    o_dt = datetime.fromisoformat(o_iso.replace("Z", "+00:00"))
-                    if o_dt + timedelta(hours=4) > cand_dt:
-                        cand_dt = o_dt + timedelta(hours=4)
+                if not o_iso:
+                    continue
+                o_dt = datetime.fromisoformat(o_iso.replace("Z", "+00:00"))
+                occupied_dates.add(o_dt.date())
+                if od.get("is_compilation") or od.get("is_ambiance"):
+                    comp_dates.append(o_dt.date())
             except Exception:
                 pass
+    cand_dt = (now_utc + timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0)
+    for _ in range(90):
+        c_day = cand_dt.date()
+        if c_day not in occupied_dates and all(abs((c_day - cd).days) >= 7 for cd in comp_dates):
+            break
+        cand_dt += timedelta(days=1)
     sched_iso = cand_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     pkg["scheduled_iso"] = sched_iso
     pkg["scheduled_time"] = sched_iso

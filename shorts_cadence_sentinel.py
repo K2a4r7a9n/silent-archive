@@ -23,13 +23,13 @@ PROCESSED_DIR = os.path.join(BASE_DIR, "processed")
 
 
 def get_upcoming_slots(num_days=60):
-    """Calculates all upcoming 3/day Shorts slots at 17:00 UTC, 20:30 UTC, and 23:30 UTC."""
+    """Calculates all upcoming 2/day Shorts slots at 17:00 UTC and 23:30 UTC."""
     now_utc = datetime.now(timezone.utc)
     base_utc = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
     slots = []
     for day_offset in range(0, num_days + 1):
         cur_d = base_utc + timedelta(days=day_offset)
-        for hh, mm in ((17, 0), (20, 30), (23, 30)):
+        for hh, mm in ((17, 0), (23, 30)):
             cand_utc = cur_d.replace(hour=hh, minute=mm, second=0, microsecond=0)
             if cand_utc > now_utc + timedelta(minutes=30):
                 slots.append(cand_utc.strftime("%Y-%m-%dT%H:%M:%SZ"))
@@ -37,7 +37,7 @@ def get_upcoming_slots(num_days=60):
 
 
 def audit_cadence_integrity(num_days=60):
-    """Audits shorts_schedule.json against all 3 daily UTC slots (17:00, 20:30, 23:30) without collisions."""
+    """Audits shorts_schedule.json against all 2 daily UTC slots (17:00, 23:30) without collisions."""
     if not os.path.exists(SCHEDULE_FILE):
         return {"status": "MISSING_SCHEDULE_FILE", "open_slots": get_upcoming_slots(num_days=num_days)}
 
@@ -56,7 +56,7 @@ def audit_cadence_integrity(num_days=60):
 
     next_7_horizon = (datetime.now(timezone.utc) + timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
-        "status": "HEALTHY" if len(open_slots[:21]) == 0 else "GAPS_DETECTED",
+        "status": "HEALTHY" if len(open_slots[:14]) == 0 else "GAPS_DETECTED",
         "total_scheduled": len(scheduled_list),
         "upcoming_slots_checked": len(upcoming_slots),
         "open_slots": open_slots,

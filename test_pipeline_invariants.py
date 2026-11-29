@@ -839,6 +839,13 @@ def run_all_invariant_checks() -> int:
     )
     if abs(pk_s - 860.0) > 1.0 or not (75.0 <= pk_len <= 150.0):
         fail(f"select_peak_supercut_window failed chapter peak match (expected ~860.0s, got {(pk_s, pk_len)})")
+    pk_scenic = cb_mod.select_peak_supercut_window(
+        {"part": 13, "duration": 1800.0, "subtitle": "River Views & Day To Night", "chapters": []},
+        "Grand Theft Auto VI",
+        allow_fallback=False,
+    )
+    if pk_scenic != (None, 0.0):
+        fail(f"select_peak_supercut_window should reject scenic filler when allow_fallback=False, got {pk_scenic}")
     with tempfile.TemporaryDirectory() as t_scdir:
         sc_m = cb_mod.build_boss_action_supercut(
             "Grand Theft Auto VI",
@@ -916,12 +923,12 @@ def run_all_invariant_checks() -> int:
     if "_last_gatekeeper_fail_sig" not in w_src or '"force_regen"] = True' not in w_src or "(23, 30)" not in w_src:
         fail("video_folder_watcher.py missing Nov 25 regression locks (_last_gatekeeper_fail_sig, force_regen retry, or dual-slot 23:30 fallback)!")
 
-    # 9.14 Antigravity Customizations (.md, .agents/skills, .agents/hooks.json, .agents/subagents.md, MCP) & 3/Day Shorts Preemption
+    # 9.14 Antigravity Customizations (.md, .agents/skills, .agents/hooks.json, .agents/subagents.md, MCP) & 2/Day Shorts Preemption
     sm_src_p1 = open(os.path.join(BASE_DIR, "shorts_manager.py"), encoding="utf-8").read()
-    if "(20, 30)" not in sm_src_p1 or "priority_tier" not in sm_src_p1 or "_normalize_series_alias" not in sm_src_p1:
-        fail("shorts_manager.py missing 3/day (20:30 UTC) Shorts cadence or priority_tier preemption!")
-    if "max_daily_shorts = 3" not in w_src or "(20, 30)" not in w_src:
-        fail("video_folder_watcher.py missing 3/day Shorts cadence (max_daily_shorts=3 / 20:30 UTC fallback)!")
+    if "(23, 30)" not in sm_src_p1 or "priority_tier" not in sm_src_p1 or "_normalize_series_alias" not in sm_src_p1:
+        fail("shorts_manager.py missing 2/day (17:00 & 23:30 UTC) Shorts cadence or priority_tier preemption!")
+    if "max_daily_shorts = 2" not in w_src or "(23, 30)" not in w_src:
+        fail("video_folder_watcher.py missing 2/day Shorts cadence (max_daily_shorts=2 / 17:00 & 23:30 UTC)!")
 
     import importlib.util as _imp_util
     _ca_script = os.path.join(BASE_DIR, ".agents", "skills", "customizations-audit", "scripts", "audit_customizations.py")

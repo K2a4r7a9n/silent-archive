@@ -94,13 +94,13 @@ def _normalize_series_alias(name: str) -> str:
 
 
 def get_next_available_slot(schedule_data, game_title=""):
-    """Finds the next unassigned 3/day Shorts slot (17:00, 20:30, 23:30 UTC), fast-tracking GTA VI."""
+    """Finds the next unassigned 2/day Shorts slot (17:00, 23:30 UTC), fast-tracking GTA VI."""
     items = schedule_data.get("scheduled_shorts", [])
     occupied = {str(s.get("release_date", "")).strip() for s in items if s.get("release_date")}
     now_utc = datetime.now(timezone.utc)
     g_low = (game_title or "").lower()
     is_gta = any(k in g_low for k in ("grand theft auto", "gta vi", "gta 6", "gtavi", "gta6"))
-    windows = [(20, 30), (23, 30), (17, 0)] if is_gta else [(17, 0), (20, 30), (23, 30)]
+    windows = [(23, 30), (17, 0)] if is_gta else [(17, 0), (23, 30)]
     start_day = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
     for d_off in range(365):
         cur_d = start_day + timedelta(days=d_off)
@@ -1062,10 +1062,10 @@ def rebalance_shorts_schedule(base_dir: str = None) -> dict:
     final_ready_order.extend(standard_others)
     interleaved_others = winner_others + standard_others
 
-    # Assign clean 3-per-day Shorts slots: 17:00 UTC (12:00 PM EST), 20:30 UTC (3:30 PM EST pre-peak), & 23:30 UTC (6:30 PM EST)
+    # Assign clean 2-per-day Shorts slots: 17:00 UTC (12:00 PM EST) & 23:30 UTC (6:30 PM EST)
     now_utc = datetime.now(timezone.utc)
     slot_cursor_day = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
-    daily_windows = [(17, 0), (20, 30), (23, 30)]
+    daily_windows = [(17, 0), (23, 30)]
     generated_slots = []
     d_off = 0
     while len(generated_slots) < len(final_ready_order) + 12:
@@ -1097,8 +1097,8 @@ def rebalance_shorts_schedule(base_dir: str = None) -> dict:
         "winner_ready": len(winner_others),
         "standard_ready": len(standard_others),
         "other_series_ready": len(interleaved_others),
-        "daily_slots_per_day": 3,
-        "daily_windows_utc": ["17:00", "20:30", "23:30"],
+        "daily_slots_per_day": 2,
+        "daily_windows_utc": ["17:00", "23:30"],
         "mapped_count": mapping_summary.get("mapped_count", 0),
         "next_8": [
             {"slot": x["release_date"], "priority_tier": x.get("priority_tier"), "game": x["game"], "part": x.get("part"), "title": x["title"], "file": x["file"]}
