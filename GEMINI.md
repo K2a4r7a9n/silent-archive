@@ -28,14 +28,20 @@ All code, metadata, and agent workflows MUST adhere unconditionally to [CHANNEL_
 
 ---
 
-## 2. Runtime & Engineering Invariants (Avoid Known Traps)
+## 2. Runtime, Resilience & Engineering Invariants (Avoid Known Traps)
 
 - **Python Runtime**: Always prepend `export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"` and run `/opt/homebrew/bin/python3.11` (required by Torch, Whisper, BandIt 3-stem, and `test_pipeline_invariants.py`).
+- **Fail-Closed Game ID, Default-ON Shield & Atomic Staging**:
+  - Unknown/unallowlisted titles quarantine to `quarantine/needs_game_id/` (`ALLOW_AUTO_ONBOARD_NEW_GAMES=1` required for explicit onboarding); repeated-error circuit breaker quarantines poison files after 2 failures.
+  - `requires_copyright_music_shield()` is Default-ON for every series not in `VERIFIED_DMCA_FREE_EXEMPT_SERIES`, verified fail-closed in `audit_gatekeeper.py`.
+  - `video_folder_watcher.py` stages inside `staging/` (`recover_interrupted_staging_jobs()` on startup) before atomically committing to `processed/` and `upload_queue/`.
+- **Local-First Gemini Cost Policy**: Default to `$0.00` local keyframe posters, OCR, and `thinking_budget=0`; escalate to Gemini ONLY when local quality falls below standard (capped at `$0.15/episode`, `$1.00/day`, `$10.00/month`, `5 images/day`).
 - **FFmpeg Filter Constraint**: Local `ffmpeg` has **no `drawtext` and no `ass/subtitles`**. Render kinetic Shorts hooks (`1.8s`) and Live-Comms-only (`has_live_comms=True`) captions as 100% transparent RGBA PNGs (`thumbnail_studio` / `shorts_renderer.py`), composited with `overlay` + `fade=alpha=1` (`eof_action=pass:shortest=0`).
 - **Strict String Ban in `shorts_renderer.py`**: Never include `"drawbox"`, `"arial"`, or `"helvetica"` anywhere in `shorts_renderer.py` (even in comments or docstrings — enforced by invariant tests and `.agents/hooks.json`).
-- **Live Daemon Freshness**: `com.silentarchive.folderwatcher` runs continuously via `launchd`. Whenever watcher/pipeline `.py` files change:
-  1. Verify `python3.11 test_pipeline_invariants.py` passes **`0 FAILED`**.
-  2. Reload cleanly via `launchctl kickstart -k gui/$(id -u)/com.silentarchive.folderwatcher` and verify the new PID, `logs/watcher_heartbeat.json`, and log tail.
+- **Live Daemon & Contract Freshness**: `com.silentarchive.folderwatcher` runs continuously via `launchd`. Whenever watcher/pipeline `.py` files change:
+  1. Run `uvx ruff check --select F821,E9 --exclude scripts/archive .` and `python3.11 scripts/check_module_contracts.py` (`0` violations).
+  2. Verify `python3.11 test_pipeline_invariants.py` passes **`0 FAILED`**.
+  3. Reload cleanly via `launchctl kickstart -k gui/$(id -u)/com.silentarchive.folderwatcher` and verify the new PID, `logs/watcher_heartbeat.json`, and log tail. Use `python3.11 youtube_uploader.py --arm-canary 1` when you want the next upload held as a private draft (`no publishAt`).
 - **Audio & Story-RPG Protection**: Use `copyright_music_shield.py` v3.1 (BandIt M/S+L/R streaming for long files); isolate Live-Comms vs. No-Commentary (`has_live_comms`); never launch Chrome unexpectedly from background workers (`launch_if_closed=False`).
 
 ---

@@ -15,6 +15,7 @@ from googleapiclient.http import MediaFileUpload
 CLIENT_SECRETS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "client_secret.json")
 TOKEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "token.json")
 TOKEN_SECONDARY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "token_secondary.json")
+CANARY_STATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs", ".canary_mode.json")
 SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube.readonly",
@@ -52,6 +53,59 @@ def is_core_pillar_game(game_title: str) -> bool:
     """
     low = str(game_title or "").strip().lower()
     return any(kw in low for kw in CORE_PILLAR_SERIES_KEYWORDS)
+
+
+def arm_canary_mode(count: int = 1, reason: str = "post-edit verification") -> dict:
+    """Arms private-draft-only Canary mode for the next `count` YouTube upload(s)."""
+    from datetime import datetime, timezone
+    payload = {
+        "remaining_draft_uploads": max(0, int(count)),
+        "reason": str(reason or "post-edit verification"),
+        "armed_at": datetime.now(timezone.utc).isoformat(),
+    }
+    os.makedirs(os.path.dirname(CANARY_STATE_PATH), exist_ok=True)
+    tmp_p = f"{CANARY_STATE_PATH}.tmp.{os.getpid()}"
+    with open(tmp_p, "w", encoding="utf-8") as cf:
+        json.dump(payload, cf, indent=2)
+    os.replace(tmp_p, CANARY_STATE_PATH)
+    return payload
+
+
+def is_canary_draft_active():
+    """Returns `(True, reason)` if UPLOAD_MODE=private_draft or Canary slots remain."""
+    if os.environ.get("UPLOAD_MODE", "").strip().lower() == "private_draft":
+        return True, "UPLOAD_MODE=private_draft"
+    if os.path.exists(CANARY_STATE_PATH):
+        try:
+            with open(CANARY_STATE_PATH, "r", encoding="utf-8") as cf:
+                data = json.load(cf) or {}
+            rem = int(data.get("remaining_draft_uploads", 0) or 0)
+            if rem > 0:
+                return True, str(data.get("reason") or f"canary slots remaining: {rem}")
+        except Exception:
+            pass
+    return False, ""
+
+
+def consume_canary_draft_slot() -> int:
+    """Decrements `remaining_draft_uploads` atomically and removes file when 0."""
+    if not os.path.exists(CANARY_STATE_PATH):
+        return 0
+    try:
+        with open(CANARY_STATE_PATH, "r", encoding="utf-8") as cf:
+            data = json.load(cf) or {}
+        rem = max(0, int(data.get("remaining_draft_uploads", 0) or 0) - 1)
+        if rem <= 0:
+            os.remove(CANARY_STATE_PATH)
+            return 0
+        data["remaining_draft_uploads"] = rem
+        tmp_p = f"{CANARY_STATE_PATH}.tmp.{os.getpid()}"
+        with open(tmp_p, "w", encoding="utf-8") as cf:
+            json.dump(data, cf, indent=2)
+        os.replace(tmp_p, CANARY_STATE_PATH)
+        return rem
+    except Exception:
+        return 0
 
 
 def save_oauth_token_atomic(token_path: str, creds) -> bool:
@@ -444,12 +498,13 @@ def upload_video(service, video_path, metadata, thumbnail_path, publish_iso):
         has_live_commentary=bool(metadata.get("has_live_commentary", False)),
     )
 
+    canary_on, canary_reason = is_canary_draft_active()
     pre_armed_publish_at = False
     initial_status = {
         "privacyStatus": "private",
         "selfDeclaredMadeForKids": False,
     }
-    if publish_iso and thumbnail_path and os.path.exists(thumbnail_path):
+    if not canary_on and publish_iso and thumbnail_path and os.path.exists(thumbnail_path):
         try:
             from datetime import datetime, timezone, timedelta
             pub_dt_pre = datetime.fromisoformat(str(publish_iso).replace("Z", "+00:00"))
@@ -576,7 +631,14 @@ def upload_video(service, video_path, metadata, thumbnail_path, publish_iso):
                 except Exception as q_err:
                     print(f"Warning: could not queue pending thumbnail sync: {q_err}")
 
-    if thumb_applied and publish_iso:
+    if canary_on:
+        consume_canary_draft_slot()
+        metadata["canary_draft"] = True
+        print(
+            f"🧪 [CANARY DRAFT MODE] Uploaded '{metadata.get('title', video_id)}' strictly as PRIVATE draft "
+            f"(no publishAt) — inspect in YouTube Studio before scheduling ({canary_reason})"
+        )
+    elif thumb_applied and publish_iso:
         if pre_armed_publish_at:
             print(f"🔓 [SINGLE-CALL SCHEDULED INSERT] Custom thumbnail verified & publishAt ({publish_iso}) already armed!")
         else:
@@ -658,3 +720,21 @@ def upload_video(service, video_path, metadata, thumbnail_path, publish_iso):
         print(f"File {os.path.basename(video_path)} is already in processed directory.")
     
     return video_id
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Silent Archive YouTube Uploader & Canary Controls")
+    parser.add_argument("--arm-canary", type=int, default=None, help="Arm private-draft Canary mode for next N uploads")
+    parser.add_argument("--clear-canary", action="store_true", help="Clear armed Canary draft mode")
+    parser.add_argument("--reason", default="post-edit verification", help="Canary arm reason")
+    args = parser.parse_args()
+    if args.arm_canary is not None:
+        print(json.dumps(arm_canary_mode(args.arm_canary, reason=args.reason), indent=2))
+    elif args.clear_canary:
+        if os.path.exists(CANARY_STATE_PATH):
+            os.remove(CANARY_STATE_PATH)
+        print("Cleared Canary draft mode.")
+    else:
+        active, why = is_canary_draft_active()
+        print(f"Canary draft mode: {'ARMED (' + why + ')' if active else 'INACTIVE'}")

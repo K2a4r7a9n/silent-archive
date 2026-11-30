@@ -38,9 +38,16 @@ flowchart TD
 4. **Collector Poster Standard**: Single-shot 1920x1080 JPEG (`< 2.0 MB`) with `#F4F1EA` border, full-bleed corners (`0` black corner blobs), uniform `#F4F1EA` upper-left text, 3–5 word Line-2 cap, auto-regen on integrity failure, and Variant A/B testing.
 5. **3/Day Shorts & Priority Preemption**: Strictly `30–40s` (`45s` hard cap), vertical 1080x1920, **3/day slots** (`17:00`, `20:30`, `23:30 UTC`) with automatic priority preemption (Tier-1 GTA VI & Tier-2 winner series bump Tier-3 backlog back), `7/day` long-form pacing cap across 3 OAuth tokens (`QuotaLedger`), playlist URL + pinned comment, zero long-form timestamps on Shorts.
 6. **7-Day Storage Retention**: Never delete processed footage `< 7` days post-release.
-7. **Mandatory Post-Edit Gate**: After any code edit, run:
+7. **Fail-Closed Resilience & Budget Caps**:
+   - Unrecognized games quarantine to `quarantine/needs_game_id/` (`is_allowlisted_game`); never auto-onboard unknown titles blindly.
+   - Copyright Music Shield v3 is **Default-ON** across all games unless explicitly in `VERIFIED_DMCA_FREE_EXEMPT_SERIES`, enforced fail-closed in `audit_gatekeeper.py`.
+   - Video processing stages atomically in `staging/` before committing to `processed/` & `upload_queue/`; consecutive failures quarantine to `quarantine/failed_processing/`.
+   - Gemini is Local-First with `$0.15/episode`, `$1.00/day`, `$10.00/month`, `5 images/day` caps (`gemini_cost_guard.py`). Optional `--arm-canary 1` on `youtube_uploader.py` uploads the next video strictly as a private draft (`no publishAt`).
+8. **Mandatory Post-Edit Gate**: After any code edit, run:
    ```bash
    export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+   uvx ruff check --select F821,E9 --exclude scripts/archive .
+   python3.11 scripts/check_module_contracts.py
    python3.11 test_pipeline_invariants.py
    ```
    and reload `launchctl kickstart -k gui/$(id -u)/com.silentarchive.folderwatcher` whenever watcher/pipeline modules change.

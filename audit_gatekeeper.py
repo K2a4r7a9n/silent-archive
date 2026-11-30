@@ -849,7 +849,7 @@ class PreflightAuditGatekeeper:
                 pass
 
     def audit_copyright_music_shield(self):
-        """Enforces v3 zero-leak copyrighted/radio music removal on GTA VI long-form episodes AND vertical Shorts."""
+        """Enforces v3 zero-leak copyrighted/radio music removal on all non-exempt long-form episodes AND vertical Shorts."""
         game_title = str(self.meta.get("game_title", "")).strip()
         video_path = self.meta.get("video_path") or self.meta.get("video_file") or ""
         try:
@@ -903,7 +903,7 @@ class PreflightAuditGatekeeper:
                     f"({SHIELD_COMMENT_TAG}) before upload!"
                 )
         except Exception as sh_err:
-            self.warnings.append(f"Copyright music shield audit notice: {sh_err}")
+            self.critical_failures.append(f"[COPYRIGHT SHIELD VERIFICATION ERROR] Failed to verify shield for '{game_title}': {sh_err}")
 
 
 def notify_desktop_failure(game_title, part_num, failures):

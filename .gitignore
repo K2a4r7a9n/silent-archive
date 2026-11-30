@@ -26,6 +26,7 @@ tiktok_session*.json
 /upload_queue/
 /logs/
 /quarantine/
+/staging/
 /voice_memos/
 /voice_recordings/
 /models/

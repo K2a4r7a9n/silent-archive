@@ -1240,6 +1240,118 @@ def run_all_invariant_checks() -> int:
 
     ok("Section 9 verified: 5-Pillar Audio/Video, Ambiance Archive Mode, Story-RPG Comms Guard, Zero-Filler Shorts Gate, Copy Variety, Mail/Codes/Patch Notes, 5 High-ROI Algorithm Upgrades & Studio-Grade Growth/Production Lock")
 
+    # --- 10. Structural Resilience, Contract Checker & 3-Format E2E Dry-Run ---
+    sys.path.insert(0, os.path.join(BASE_DIR, "scripts"))
+    import check_module_contracts as cmc_mod
+    real_contract_violations = cmc_mod.check_contracts(BASE_DIR)
+    if real_contract_violations:
+        fail(f"Cross-module contract checker found violation(s): {real_contract_violations}")
+
+    # Verify contract checker actually catches a broken local class method call
+    with tempfile.NamedTemporaryFile("w", suffix=".py", dir=BASE_DIR, delete=True) as tmp_bad_py:
+        tmp_bad_py.write("from quota_ledger import QuotaLedger\ndef f():\n    l = QuotaLedger()\n    l.definitely_missing_method_xyz()\n")
+        tmp_bad_py.flush()
+        bad_hits = cmc_mod.check_contracts(BASE_DIR, target_files=[tmp_bad_py.name])
+        if not any("definitely_missing_method_xyz" in h for h in bad_hits):
+            fail(f"check_module_contracts failed to detect broken local method call: {bad_hits}")
+
+    import video_folder_watcher as vfw_mod
+    if not vfw_mod.is_allowlisted_game("Grand Theft Auto VI") or not vfw_mod.is_allowlisted_game("AFK Journey"):
+        fail("is_allowlisted_game rejected core allowlisted game!")
+    if vfw_mod.is_allowlisted_game("Labile A Ae"):
+        fail("is_allowlisted_game accepted non-allowlisted 'Labile A Ae'!")
+
+    if not cms.requires_copyright_music_shield("Grand Theft Auto VI"):
+        fail("requires_copyright_music_shield returned False for Grand Theft Auto VI!")
+    if not cms.requires_copyright_music_shield("Labile A Ae"):
+        fail("Default-ON requires_copyright_music_shield returned False for unknown game 'Labile A Ae'!")
+    if cms.requires_copyright_music_shield("PlinkIdle"):
+        fail("requires_copyright_music_shield did not exempt verified DMCA-free 'PlinkIdle'!")
+
+    if not hasattr(vfw_mod, "recover_interrupted_staging_jobs") or '"failed_processing"' not in w_src:
+        fail("video_folder_watcher.py missing atomic staging crash recovery or circuit-breaker quarantine!")
+
+    # 3-Format Real Media Fixtures (.mp4 + .webm + iOS .mov) E2E Gatekeeper & Metadata Smoke Test
+    import subprocess
+    with tempfile.TemporaryDirectory(prefix="sa_3fmt_smoke_") as td_3f:
+        obs_mp4 = os.path.join(td_3f, "obs_gtavi.mp4")
+        ps5_webm = os.path.join(td_3f, "ps5_gtavi.webm")
+        ios_mov = os.path.join(td_3f, "ScreenRecording_11-30-2026 12-00-00.mov")
+        for cmd in (
+            ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "1.5", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", obs_mp4],
+            ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "1.5", "-c:v", "libvpx", "-c:a", "libopus", "-metadata", "comment=sa_music_shield_v3", ps5_webm],
+            ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=360x640:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "1.5", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", ios_mov],
+        ):
+            res_ff = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            if res_ff.returncode != 0:
+                fail(f"3-format fixture ffmpeg failed ({cmd[-1]}): {res_ff.stderr[:240]}")
+
+        webm_cmt = am_mod._probe_container_metadata(ps5_webm).get("comment") or ""
+        if "sa_music_shield_v3" not in webm_cmt:
+            fail(f"_probe_container_metadata missed comment on synthetic .webm fixture: {webm_cmt!r}")
+
+        gk_unshielded_mp4 = PreflightAuditGatekeeper(
+            {"game_title": "Grand Theft Auto VI", "title": "Vice Beach Patrol — Grand Theft Auto VI (Part 99) | 1440p 60FPS Live Comms", "video_path": obs_mp4, "chapters": ["00:00 - Patrol"], "description": "desc", "tags": ["a"] * 5, "thumbnail_path": ""},
+            base_dir=BASE_DIR,
+        )
+        gk_unshielded_mp4.audit_copyright_music_shield()
+        if not any("COPYRIGHT SHIELD MISSING" in f for f in gk_unshielded_mp4.critical_failures):
+            fail("PreflightAuditGatekeeper failed to block unshielded OBS .mp4 fixture!")
+
+        gk_unshielded_unk = PreflightAuditGatekeeper(
+            {"game_title": "Labile A Ae", "title": "Labile A Ae — Part 1", "video_path": obs_mp4, "chapters": ["00:00 - Start"], "description": "desc", "tags": ["a"] * 5, "thumbnail_path": ""},
+            base_dir=BASE_DIR,
+        )
+        gk_unshielded_unk.audit_copyright_music_shield()
+        if not any("COPYRIGHT SHIELD MISSING" in f for f in gk_unshielded_unk.critical_failures):
+            fail("PreflightAuditGatekeeper failed to block unshielded unknown game 'Labile A Ae'!")
+
+        gk_shielded_webm = PreflightAuditGatekeeper(
+            {
+                "game_title": "Grand Theft Auto VI",
+                "title": "Vice Beach Patrol — Grand Theft Auto VI (Part 99) | 1440p 60FPS Live Comms",
+                "video_path": ps5_webm,
+                "copyright_music_shield": {"shield_version": "v3", "status": "cleaned", "residual_audit": {"residual_windows_above_46db": 0}},
+                "chapters": ["00:00 - Patrol"],
+                "description": "desc",
+                "tags": ["a"] * 5,
+                "thumbnail_path": "",
+            },
+            base_dir=BASE_DIR,
+        )
+        gk_shielded_webm.audit_copyright_music_shield()
+        if gk_shielded_webm.critical_failures:
+            fail(f"PreflightAuditGatekeeper rejected shielded .webm fixture: {gk_shielded_webm.critical_failures}")
+
+    # Per-episode Gemini budget scope & Canary draft mode verification
+    with tempfile.TemporaryDirectory(prefix="sa_ep_cap_") as td_ep:
+        ep_ledger = os.path.join(td_ep, "ep_ledger.json")
+        orig_ep_env = {k: os.environ.get(k) for k in ("GEMINI_PER_EPISODE_BUDGET_USD", "GEMINI_DAILY_BUDGET_USD", "GEMINI_MONTHLY_BUDGET_USD", "GEMINI_HOURLY_CALL_CAP", "UPLOAD_MODE")}
+        try:
+            os.environ["GEMINI_PER_EPISODE_BUDGET_USD"] = "0.05"
+            os.environ["GEMINI_DAILY_BUDGET_USD"] = "5.00"
+            os.environ["GEMINI_MONTHLY_BUDGET_USD"] = "50.00"
+            os.environ["GEMINI_HOURLY_CALL_CAP"] = "100"
+            with gcg.episode_spend_scope("test_episode.mp4"):
+                gcg.record_usage("gemini-3.1-flash-image", task="test_ep", is_image=True, image_count=1, ledger_path=ep_ledger)
+                ok_ep, r_ep = gcg.check_budget_available(task="test_ep_next", is_image=False, ledger_path=ep_ledger)
+                if ok_ep or "Per-episode Gemini USD budget" not in r_ep:
+                    fail(f"episode_spend_scope failed to enforce per-episode cap: ok={ok_ep}, reason={r_ep}")
+
+            import youtube_uploader as yu_mod
+            os.environ["UPLOAD_MODE"] = "private_draft"
+            c_on, c_why = yu_mod.is_canary_draft_active()
+            if not c_on:
+                fail(f"Expected UPLOAD_MODE=private_draft to activate canary draft mode, got {(c_on, c_why)}")
+        finally:
+            for k, old_v in orig_ep_env.items():
+                if old_v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old_v
+
+    ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Format E2E Fixtures, Per-Episode Budget Cap & Canary Mode")
+
     print("\n" + "=" * 68)
     print(f"SILENT ARCHIVE INVARIANT SUITE: {len(passed)} PASSED | {len(failures)} FAILED")
     print("=" * 68)

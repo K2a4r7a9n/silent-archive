@@ -57,6 +57,29 @@ SHIELD_COMMENT_TAG = "sa_music_shield_v3"
 LEGACY_SHIELD_TAGS = ("sa_music_shield_v1", "sa_music_shield_v2")
 MASTER_COMMENT_TAG = "sa_audio_mastered_v4"
 COPYRIGHT_SHIELD_SERIES = ("grand theft auto", "gta vi", "gta 6", "gtavi", "gta6")
+VERIFIED_DMCA_FREE_EXEMPT_SERIES = (
+    "plinkidle",
+    "clicky islands",
+    "click the button",
+    "ball x pit",
+    "afk journey",
+    "pokebonk",
+    "ant colony",
+    "shred dead",
+    "it takes two",
+    "poppy playtime",
+    "witcher",
+    "call of duty",
+    "modern warfare",
+    "two-point",
+    "runescape",
+    "black myth",
+    "crimson desert",
+    "hell is us",
+    "hunt showdown",
+    "aniimo",
+    "fuck the ocean",
+)
 AUDIO_SEPARATOR_MODEL_DIR = os.path.join(BASE_DIR, "models", "audio_separator")
 BS_ROFORMER_BACKUP_MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
 
@@ -72,12 +95,20 @@ _BS1770_RLB_A = np.array([1.0, -1.99004745483398, 0.99007225036621], dtype=np.fl
 
 
 def requires_copyright_music_shield(game_title: str = "", video_path: str = "") -> bool:
-    """Returns True when an episode belongs to GTA VI / a radio-music-shielded series."""
+    """
+    Default-ON Copyright Music Shield policy:
+    Returns True for GTA VI, explicit shield tags, AND any new/unverified/licensed-music game.
+    Only explicitly verified DMCA-free original-OST channel series opt out.
+    """
     combined = f"{game_title or ''} {os.path.basename(video_path or '')}".lower()
+    fn_low = os.path.basename(video_path or "").lower()
+    if "strip_music" in fn_low or "copyright_shield" in fn_low:
+        return True
     if any(k in combined for k in COPYRIGHT_SHIELD_SERIES):
         return True
-    fn_low = os.path.basename(video_path or "").lower()
-    return "strip_music" in fn_low or "copyright_shield" in fn_low
+    if any(ex_k in combined for ex_k in VERIFIED_DMCA_FREE_EXEMPT_SERIES):
+        return False
+    return True
 
 
 def _measure_chunked_lufs(chunk_iter, sr: int = SAMPLE_RATE, total_samples: int = 0) -> dict:

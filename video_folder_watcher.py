@@ -60,6 +60,8 @@ from cleanup_manager import cleanup_old_published_videos
 # Paths
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WATCH_DIR = os.path.join(BASE_DIR, "Unprocessed videos")
+STAGING_DIR = os.path.join(BASE_DIR, "staging")
+STAGING_JOB_FILE = os.path.join(STAGING_DIR, ".active_job.json")
 PROCESSED_BASE = os.path.join(BASE_DIR, "processed")
 QUEUE_DIR = os.path.join(BASE_DIR, "upload_queue")
 THUMB_DIR = os.path.join(BASE_DIR, "thumbnails")
@@ -75,7 +77,7 @@ SCHEDULE_FILE = os.path.join(BASE_DIR, "schedule.json")
 SILENT_ARCHIVE_CHANNEL_ID = "UCGZKYQYDbCg-xtUVYyShO-A"
 AFK_PLAYLIST_ID = "PLfbXkLd7HSzY"
 
-for d in [WATCH_DIR, PROCESSED_BASE, QUEUE_DIR, THUMB_DIR, SOCIAL_DIR, SQ_DIR, VERIFY_DIR, LOGS_DIR]:
+for d in [WATCH_DIR, STAGING_DIR, PROCESSED_BASE, QUEUE_DIR, THUMB_DIR, SOCIAL_DIR, SQ_DIR, VERIFY_DIR, LOGS_DIR]:
     os.makedirs(d, exist_ok=True)
 
 # Setup Rotating Logging (10 MB x 3 backups) and suppress duplicate stdout under launchd + noisy SDK warnings
@@ -1312,6 +1314,36 @@ def synthesize_dynamic_chapters(duration, game_title, part_num, detected_quest=N
 
     return chapters
 
+def _get_allowlisted_game_map() -> dict:
+    """Returns {lowercase_key: canonical_title} for all approved series in GAME_SIGNATURES and game_missions_db.json."""
+    allowed = {"afk journey": "AFK Journey"}
+    for gk in GAME_SIGNATURES.keys():
+        allowed[gk.strip().lower()] = gk
+    db_p = os.path.join(BASE_DIR, "game_missions_db.json")
+    if os.path.exists(db_p):
+        try:
+            with open(db_p, "r", encoding="utf-8") as df:
+                db_data = json.load(df) or {}
+            if isinstance(db_data, dict):
+                for dk in db_data.keys():
+                    clean_k = str(dk or "").strip()
+                    if clean_k:
+                        allowed.setdefault(clean_k.lower(), clean_k)
+        except Exception:
+            pass
+    return allowed
+
+
+def is_allowlisted_game(game_title: str) -> bool:
+    """Fail-closed allowlist check preventing stray auto-onboarded series from entering production."""
+    if os.environ.get("ALLOW_AUTO_ONBOARD_NEW_GAMES") == "1":
+        return bool(str(game_title or "").strip())
+    low = re.sub(r"\s+", " ", str(game_title or "").strip().lower())
+    if not low:
+        return False
+    return low in _get_allowlisted_game_map()
+
+
 def detect_game_from_video(video_path, filename):
     fn_lower = filename.lower()
     m_split_stem = re.match(r"^(.+?)_SPLIT_PT\d+$", os.path.splitext(filename)[0], re.IGNORECASE)
@@ -1532,15 +1564,24 @@ def detect_game_from_video(video_path, filename):
                             logger.info(f"👁️ [GEMINI VISION GAME DETECT] Identified known game '{gname}' from frame ('{vis_raw}')")
                             _persist_split_cache(gname)
                             return gname, 0.94
-                    if len(vis_raw) >= 4 and len(vis_raw.split()) <= 6:
+                    allowed_map = _get_allowlisted_game_map()
+                    if vis_low in allowed_map:
+                        canon_vis = allowed_map[vis_low]
+                        logger.info(f"👁️ [GEMINI VISION GAME DETECT] Identified allowlisted game '{canon_vis}' from frame ('{vis_raw}')")
+                        _persist_split_cache(canon_vis)
+                        return canon_vis, 0.92
+                    if os.environ.get("ALLOW_AUTO_ONBOARD_NEW_GAMES") == "1" and len(vis_raw) >= 4 and len(vis_raw.split()) <= 6:
                         logger.info(f"🌟 [GEMINI VISION AUTO-DISCOVERY] Onboarding game '{vis_raw}' from gameplay frame")
                         get_or_discover_game_data(vis_raw)
                         _persist_split_cache(vis_raw)
                         return vis_raw, 0.90
+                    logger.warning(
+                        f"🛑 [FAIL-CLOSED GAME ID] Unrecognized game candidate '{vis_raw}' for '{filename}' — refusing blind auto-onboarding."
+                    )
         except Exception as gv_err:
             logger.debug(f"Gemini Vision game detection note: {gv_err}")
 
-    # 4. Autonomous New PC/Console/Web Game Series Discovery (if filename contains a clear game name + Part N)
+    # 4. Allowlisted Series Filename Prefix Match (Fail-Closed: never auto-onboard unknown filenames unless ALLOW_AUTO_ONBOARD_NEW_GAMES=1)
     name_no_ext = os.path.splitext(filename)[0]
     name_no_ext = re.sub(r"[_\-\s]*spliced$", "", name_no_ext, flags=re.I)
     name_no_ext = re.sub(r"[_\-\s]*\d{14}$", "", name_no_ext)
@@ -1549,11 +1590,21 @@ def detect_game_from_video(video_path, filename):
     if m_new:
         cand_raw = re.sub(r"[\s_\-]+", " ", m_new.group(1)).strip()
         if len(cand_raw) >= 4 and not any(g_bad in cand_raw.lower() for g_bad in ["recording", "video", "clip", "replay", "desktop", "capture", "untitled", "split pt"]):
-            cand_title = " ".join(w.capitalize() for w in cand_raw.split())
-            logger.info(f"🌟 [NEW SERIES AUTO-DISCOVERY] Onboarding new game series: '{cand_title}'")
-            get_or_discover_game_data(cand_title)
-            _persist_split_cache(cand_title)
-            return cand_title, 0.85
+            allowed_map = _get_allowlisted_game_map()
+            if cand_raw.lower() in allowed_map:
+                canon_fn = allowed_map[cand_raw.lower()]
+                logger.info(f"🔍 Game identified by allowlisted filename prefix: '{canon_fn}'")
+                _persist_split_cache(canon_fn)
+                return canon_fn, 0.90
+            if os.environ.get("ALLOW_AUTO_ONBOARD_NEW_GAMES") == "1":
+                cand_title = " ".join(w.capitalize() for w in cand_raw.split())
+                logger.info(f"🌟 [NEW SERIES AUTO-DISCOVERY] Onboarding new game series: '{cand_title}'")
+                get_or_discover_game_data(cand_title)
+                _persist_split_cache(cand_title)
+                return cand_title, 0.85
+            logger.warning(
+                f"🛑 [FAIL-CLOSED GAME ID] Unlisted filename series '{cand_raw}' for '{filename}' — refusing blind auto-onboarding."
+            )
 
     # 5. Fallback for unnamed iOS/iPad mobile recordings:
     if is_mobile_aspect:
@@ -2253,7 +2304,64 @@ def build_episode_modes_breakdown(game_title: str, chapters: list, subtitle: str
     }
 
 
+def recover_interrupted_staging_jobs() -> int:
+    """Restores any interrupted video files from `staging/` back into `Unprocessed videos/`."""
+    os.makedirs(STAGING_DIR, exist_ok=True)
+    restored = 0
+    orig_hint = ""
+    staging_hint = ""
+    if os.path.exists(STAGING_JOB_FILE):
+        try:
+            with open(STAGING_JOB_FILE, "r", encoding="utf-8") as sjf:
+                job = json.load(sjf) or {}
+            orig_hint = str(job.get("orig_path") or "")
+            staging_hint = str(job.get("staging_path") or "")
+        except Exception:
+            pass
+
+    if staging_hint and os.path.exists(staging_hint):
+        restore_name = os.path.basename(orig_hint) if orig_hint else os.path.basename(staging_hint)
+        restore_dst = os.path.join(WATCH_DIR, restore_name)
+        if not os.path.exists(restore_dst):
+            shutil.move(staging_hint, restore_dst)
+            restored += 1
+            logger.info(f"♻️ [CRASH RECOVERY] Restored interrupted staged file -> Unprocessed videos/{restore_name}")
+
+    for rem_fn in os.listdir(STAGING_DIR):
+        if rem_fn.startswith("."):
+            continue
+        rem_p = os.path.join(STAGING_DIR, rem_fn)
+        if os.path.isfile(rem_p) and rem_fn.lower().endswith((".mp4", ".mov", ".mkv", ".m4v", ".webm")):
+            restore_dst = os.path.join(WATCH_DIR, rem_fn)
+            if not os.path.exists(restore_dst):
+                shutil.move(rem_p, restore_dst)
+                restored += 1
+                logger.info(f"♻️ [CRASH RECOVERY] Restored orphaned staged file -> Unprocessed videos/{rem_fn}")
+
+    if os.path.exists(STAGING_JOB_FILE):
+        try:
+            os.remove(STAGING_JOB_FILE)
+        except OSError:
+            pass
+    return restored
+
+
 def process_video_file(video_path):
+    """Per-episode budget-bounded & crash-recoverable wrapper around `_process_video_file_impl`."""
+    from gemini_cost_guard import episode_spend_scope
+    filename = os.path.basename(video_path)
+    with episode_spend_scope(filename):
+        try:
+            return _process_video_file_impl(video_path)
+        except Exception:
+            try:
+                recover_interrupted_staging_jobs()
+            except Exception:
+                pass
+            raise
+
+
+def _process_video_file_impl(video_path):
     filename = os.path.basename(video_path)
     logger.info(f"🚀 INITIATING AUTOMATED PIPELINE FOR: {filename}")
 
@@ -2354,13 +2462,18 @@ def process_video_file(video_path):
         logger.warning(f"Duplicate check warning: {dup_e}")
 
     game_title, confidence = detect_game_from_video(video_path, filename)
-    if not game_title:
-        quarantine_dir = os.path.join(BASE_DIR, "quarantine")
+    if not game_title or not is_allowlisted_game(game_title):
+        quarantine_dir = os.path.join(BASE_DIR, "quarantine", "needs_game_id")
         os.makedirs(quarantine_dir, exist_ok=True)
         q_dest = os.path.join(quarantine_dir, filename)
         logger.error(
-            f"🛑 [SAFETY QUARANTINE] Unable to reliably identify game series for '{filename}'.\n"
-            f"Quarantining file to '{q_dest}' to prevent publishing generic 'Gameplay' title to channel."
+            f"🛑 [SAFETY QUARANTINE] Unrecognized or non-allowlisted game '{game_title}' for '{filename}'.\n"
+            f"Quarantining file to '{q_dest}' to prevent publishing generic or misclassified episodes."
+        )
+        send_macos_notification(
+            "Unknown Game Quarantined",
+            f"Moved {filename} to quarantine/needs_game_id/ — confirm game title before publishing.",
+            sound="Basso",
         )
         try:
             shutil.move(video_path, q_dest)
@@ -3522,48 +3635,35 @@ def process_video_file(video_path):
     )
     logger.info(f"📅 Assigned channel standard schedule slot: {pub_date} ({pub_iso})")
 
-    # 6. Move raw video out of Unprocessed videos & Run Broadcast EBU R128 Audio Mastering + Voice Intro/Outro Mix
+    # 6. Move raw video into atomic staging (`staging/`) & Run Shield + EBU R128 + Voice Intro/Outro
     orig_source_size = 0
     try:
         orig_source_size = os.path.getsize(video_path)
     except OSError:
         pass
-    logger.info(f"📦 Moving {filename} -> {dest_filename}...")
-    shutil.move(video_path, dest_path)
-    logger.info(f"✅ Video relocated to: {dest_path}")
-
-    # Persist source recording stem in logs/.processed_source_recordings.json for 100% deterministic deduplication
+    os.makedirs(STAGING_DIR, exist_ok=True)
+    working_path = os.path.join(STAGING_DIR, dest_filename)
+    logger.info(f"📦 Staging {filename} -> staging/{dest_filename} before atomic commit...")
+    shutil.move(video_path, working_path)
     try:
-        src_reg_path = os.path.join(LOGS_DIR, ".processed_source_recordings.json")
-        src_reg = {"stems": {}, "afk_episode_map": {}}
-        if os.path.exists(src_reg_path):
-            with open(src_reg_path, "r") as f_sr:
-                src_reg = json.load(f_sr) or src_reg
-        stems_map = src_reg.setdefault("stems", {})
-        ep_map = src_reg.setdefault("afk_episode_map", {})
-        raw_stem = os.path.splitext(filename)[0]
-        raw_stem = re.sub(r"(?:\s+[23]|\s+\(\d+\)|\s+copy)$", "", raw_stem, flags=re.I)
-        raw_stem = re.sub(r"_(?:SPLIT_PT\d+|spliced).*$", "", raw_stem, flags=re.I)
-        m_sr = re.search(r"(ScreenRecording_\d{2}-\d{2}-\d{4}\s+\d{2}-\d{2}-\d{2}(?:_\d+)?)", raw_stem, flags=re.I)
-        canon_stem = m_sr.group(1) if m_sr else raw_stem
-        game_folder = os.path.basename(dest_dir)
-        stems_map[canon_stem.lower()] = {
-            "canonical": canon_stem,
-            "size": orig_source_size,
-            "source": f"processed/{game_folder}/{dest_filename}",
-            "episode": os.path.splitext(dest_filename)[0],
-        }
-        if m_sr:
-            ep_map[canon_stem] = os.path.splitext(dest_filename)[0]
-        with open(src_reg_path, "w") as f_sr:
-            json.dump(src_reg, f_sr, indent=2, sort_keys=True)
-    except Exception as reg_err:
-        logger.warning(f"Source recording registry update notice: {reg_err}")
+        tmp_sj = f"{STAGING_JOB_FILE}.tmp.{os.getpid()}"
+        with open(tmp_sj, "w", encoding="utf-8") as sjw:
+            json.dump({
+                "orig_path": video_path,
+                "staging_path": working_path,
+                "dest_path": dest_path,
+                "game_title": game_title,
+                "part_num": part_num,
+                "started_at": datetime.now(timezone.utc).isoformat(),
+            }, sjw, indent=2)
+        os.replace(tmp_sj, STAGING_JOB_FILE)
+    except Exception:
+        pass
 
     if is_afk:
         try:
             from audio_mastering import ensure_afk_audio_continuity
-            heal_post = ensure_afk_audio_continuity(dest_path, min_silence_sec=10.0, silence_thresh_db=-48.0, in_place=True)
+            heal_post = ensure_afk_audio_continuity(working_path, min_silence_sec=10.0, silence_thresh_db=-48.0, in_place=True)
             if heal_post.get("healed_seconds", 0) > 0:
                 logger.info(
                     f"🔊 [AFK AUDIO CONTINUITY] Restored {heal_post['healed_seconds']:.1f}s silent span(s) in {dest_filename}"
@@ -3574,21 +3674,24 @@ def process_video_file(video_path):
     eff_target_lufs = -15.0 if is_ambiance else -14.2
     eff_max_gain = 20.0 if is_ambiance else 22.0
     shield_res = None
+    from copyright_music_shield import requires_copyright_music_shield, strip_copyrighted_music_from_video
+    shield_required = requires_copyright_music_shield(game_title, working_path)
     try:
-        from copyright_music_shield import requires_copyright_music_shield, strip_copyrighted_music_from_video
-        if requires_copyright_music_shield(game_title, dest_path):
+        if shield_required:
             logger.info(
                 f"🛡️ [COPYRIGHT MUSIC SHIELD] Scanning & stripping copyrighted/radio music while "
                 f"preserving SFX + voice on {dest_filename}..."
             )
             shield_res = strip_copyrighted_music_from_video(
-                dest_path,
+                working_path,
                 game_title=game_title,
                 in_place=True,
                 speech_profile=sp_full,
                 target_lufs=eff_target_lufs,
                 max_gain_db=eff_max_gain,
             )
+            if not isinstance(shield_res, dict) or shield_res.get("status") == "error":
+                raise RuntimeError(f"Copyright Music Shield returned invalid/error status: {shield_res}")
             logger.info(
                 f"🛡️ [COPYRIGHT MUSIC SHIELD] {dest_filename}: status={shield_res.get('status')} | "
                 f"windows={len(shield_res.get('music_windows') or [])} | "
@@ -3598,12 +3701,14 @@ def process_video_file(video_path):
             if shield_res.get("status") == "cleaned" and not is_ambiance:
                 if not (sp_full and sp_full.get("is_full_timeline") and has_live_commentary):
                     from audio_mastering import get_video_speech_profile
-                    sp_full = get_video_speech_profile(dest_path, game_title=game_title, full_timeline=True)
+                    sp_full = get_video_speech_profile(working_path, game_title=game_title, full_timeline=True)
                     if sp_full.get("has_live_commentary") and not has_live_commentary:
                         has_live_commentary = True
                         full_title = re.sub(r"\bNo Commentary\b", "Live Comms", full_title, flags=re.I)
                         logger.info(f"🔄 [POST-SHIELD TITLE SYNC] Updated title to Live Comms: {full_title}")
     except Exception as sh_e:
+        if shield_required:
+            raise RuntimeError(f"Copyright Music Shield failed for {filename} — refusing to publish unshielded video: {sh_e}") from sh_e
         logger.warning(f"⚠️ Copyright music shield notice for {dest_filename}: {sh_e}")
 
     audio_res = None
@@ -3624,7 +3729,7 @@ def process_video_file(video_path):
                 f"{' + 3-Stem Isolated Voice Lift' if has_live_commentary else ''}) on {dest_filename}..."
             )
             audio_res = master_video_audio(
-                dest_path,
+                working_path,
                 in_place=True,
                 has_live_commentary=has_live_commentary,
                 game_title=game_title,
@@ -3656,7 +3761,7 @@ def process_video_file(video_path):
                 resolve_effective_voice_tracks,
                 sync_pending_intro_scripts,
             )
-            eff_v = resolve_effective_voice_tracks(dest_path, game_title, part_num, speech_profile=sp_full)
+            eff_v = resolve_effective_voice_tracks(working_path, game_title, part_num, speech_profile=sp_full)
             eff_in_vid_intro = bool(eff_v["in_video_intro"])
             eff_in_vid_outro = bool(eff_v["in_video_outro"])
             if has_live_commentary:
@@ -3668,7 +3773,7 @@ def process_video_file(video_path):
                     studio_outro_mode = "in_video_creator"
                 if eff_v["effective_intro"] or eff_v["effective_outro"]:
                     splice_res = auto_mix_available_voice_tracks(
-                        dest_path,
+                        working_path,
                         game_title,
                         part_num,
                         subtitle,
@@ -3695,7 +3800,7 @@ def process_video_file(video_path):
                                 outro_start_sec=splice_res.get("outro_start_sec"),
                                 outro_appended_sec=splice_res.get("outro_appended_sec", 0.0),
                             )
-                            stream_info = probe_video_stream(dest_path)
+                            stream_info = probe_video_stream(working_path)
                         logger.info(
                             f"🎙️ [STUDIO VOICE SPLICE] {dest_filename}: "
                             f"intro={studio_intro_mode} (ok={voice_intro_ok}) | "
@@ -3711,7 +3816,7 @@ def process_video_file(video_path):
                 intro_script_str = append_or_update_intro_script(game_title, part_num, subtitle, chapters=chapters)
                 logger.info(f"🎙️ Wrote custom intro script to Voice Recordings/VOICE_SCRIPTS_TO_RECORD.md: \"{intro_script_str}\"")
                 splice_res = auto_mix_available_voice_tracks(
-                    dest_path,
+                    working_path,
                     game_title,
                     part_num,
                     subtitle,
@@ -3735,7 +3840,7 @@ def process_video_file(video_path):
                             outro_start_sec=splice_res.get("outro_start_sec"),
                             outro_appended_sec=splice_res.get("outro_appended_sec", 0.0),
                         )
-                        stream_info = probe_video_stream(dest_path)
+                        stream_info = probe_video_stream(working_path)
                     if not voice_intro_ok and voice_outro_ok:
                         logger.info(
                             f"🎙️ [STUDIO VOICE SPLICE] {dest_filename}: outro={studio_outro_mode} applied; intro still queued in VOICE_SCRIPTS_TO_RECORD.md"
@@ -3777,8 +3882,8 @@ def process_video_file(video_path):
                 target_playlist_id = dyn_playlists[k_pl]
                 break
 
-    # If this is a brand-new game with no existing playlist, automatically create a dedicated YouTube playlist
-    if not target_playlist_id:
+    # If this is an allowlisted game with no existing playlist, automatically create a dedicated YouTube playlist
+    if not target_playlist_id and is_allowlisted_game(game_title):
         try:
             yt_pl_client = get_authenticated_service()
             pl_title = f"{game_title} | 4K 60FPS No Commentary Playthrough"
@@ -3995,10 +4100,56 @@ def process_video_file(video_path):
         "audio_mastering": audio_res
     }
 
+    # Atomically commit staged media -> processed/, registry, and upload_queue/package_*.json
+    os.makedirs(dest_dir, exist_ok=True)
+    if os.path.exists(working_path):
+        try:
+            os.replace(working_path, dest_path)
+        except OSError:
+            shutil.move(working_path, dest_path)
+        logger.info(f"✅ Video atomically committed to: {dest_path}")
+
+    try:
+        src_reg_path = os.path.join(LOGS_DIR, ".processed_source_recordings.json")
+        src_reg = {"stems": {}, "afk_episode_map": {}}
+        if os.path.exists(src_reg_path):
+            with open(src_reg_path, "r") as f_sr:
+                src_reg = json.load(f_sr) or src_reg
+        stems_map = src_reg.setdefault("stems", {})
+        ep_map = src_reg.setdefault("afk_episode_map", {})
+        raw_stem = os.path.splitext(filename)[0]
+        raw_stem = re.sub(r"(?:\s+[23]|\s+\(\d+\)|\s+copy)$", "", raw_stem, flags=re.I)
+        raw_stem = re.sub(r"_(?:SPLIT_PT\d+|spliced).*$", "", raw_stem, flags=re.I)
+        m_sr = re.search(r"(ScreenRecording_\d{2}-\d{2}-\d{4}\s+\d{2}-\d{2}-\d{2}(?:_\d+)?)", raw_stem, flags=re.I)
+        canon_stem = m_sr.group(1) if m_sr else raw_stem
+        game_folder = os.path.basename(dest_dir)
+        stems_map[canon_stem.lower()] = {
+            "canonical": canon_stem,
+            "size": orig_source_size,
+            "source": f"processed/{game_folder}/{dest_filename}",
+            "episode": os.path.splitext(dest_filename)[0],
+        }
+        if m_sr:
+            ep_map[canon_stem] = os.path.splitext(dest_filename)[0]
+        tmp_reg = f"{src_reg_path}.tmp.{os.getpid()}"
+        with open(tmp_reg, "w") as f_sr:
+            json.dump(src_reg, f_sr, indent=2, sort_keys=True)
+        os.replace(tmp_reg, src_reg_path)
+    except Exception as reg_err:
+        logger.warning(f"Source recording registry update notice: {reg_err}")
+
     pkg_name_out = f"package_{clean_game_slug}_{amb_key}.json" if is_ambiance else f"package_{game_title.replace(' ', '_').replace(':', '')}_Part_{part_num}.json"
     pkg_path = os.path.join(QUEUE_DIR, pkg_name_out)
-    with open(pkg_path, "w") as f:
+    tmp_pkg = f"{pkg_path}.tmp.{os.getpid()}"
+    with open(tmp_pkg, "w") as f:
         json.dump(pkg, f, indent=2)
+    os.replace(tmp_pkg, pkg_path)
+
+    if os.path.exists(STAGING_JOB_FILE):
+        try:
+            os.remove(STAGING_JOB_FILE)
+        except OSError:
+            pass
 
     return process_staged_package(pkg_path)
 
@@ -6192,11 +6343,19 @@ def run_watcher_loop():
     # 0. Acquire Single-Instance OS Process Lock
     lock_fd = acquire_instance_lock()
 
+    try:
+        restored_cnt = recover_interrupted_staging_jobs()
+        if restored_cnt:
+            logger.info(f"♻️ [STARTUP RECOVERY] Restored {restored_cnt} interrupted file(s) from staging/ to Unprocessed videos/.")
+    except Exception as rec_err:
+        logger.warning(f"Startup staging recovery notice: {rec_err}")
+
     logger.info("👀 WATCHER ACTIVE: Monitoring 'Unprocessed videos/' for new gameplay files...")
     send_macos_notification("Watcher Active", "The Silent Game Archive daemon is monitoring for footage.", sound="Glass")
     write_heartbeat(status="IDLE")
 
     file_size_history = {}
+    file_failure_counts = {}
     loop_tick = 0
     last_active_thumb_sync_epoch = 0.0
     last_legacy_backlog_sync_epoch = 0.0
@@ -7138,14 +7297,37 @@ def run_watcher_loop():
                         success = process_video_file(filepath)
                         if success:
                             write_heartbeat(status="IDLE", last_success=filename)
+                            file_failure_counts.pop(filepath, None)
                         else:
                             write_heartbeat(status="IDLE")
                         if filepath in file_size_history:
                             del file_size_history[filepath]
                     except Exception as pe:
                         logger.error(f"Error during processing of {filename}: {pe}", exc_info=True)
-                        send_macos_notification("Watcher Processing Error", f"Failed to process {filename}: {pe}", sound="Basso")
-                        file_size_history[filepath] = (current_size, 0)
+                        fail_cnt = int(file_failure_counts.get(filepath, 0)) + 1
+                        file_failure_counts[filepath] = fail_cnt
+                        if fail_cnt >= 2 and os.path.exists(filepath):
+                            q_fail_dir = os.path.join(BASE_DIR, "quarantine", "failed_processing")
+                            os.makedirs(q_fail_dir, exist_ok=True)
+                            q_fail_dest = os.path.join(q_fail_dir, filename)
+                            try:
+                                shutil.move(filepath, q_fail_dest)
+                                logger.error(
+                                    f"🛑 [CIRCUIT BREAKER] Quarantined '{filename}' to '{q_fail_dest}' "
+                                    f"after {fail_cnt} consecutive failures: {pe}"
+                                )
+                                send_macos_notification(
+                                    "Watcher Circuit Breaker",
+                                    f"Quarantined {filename} after {fail_cnt} consecutive failures.",
+                                    sound="Basso",
+                                )
+                            except Exception as qmv_err:
+                                logger.error(f"Circuit breaker quarantine move failed for {filename}: {qmv_err}")
+                            file_failure_counts.pop(filepath, None)
+                            file_size_history.pop(filepath, None)
+                        else:
+                            send_macos_notification("Watcher Processing Error", f"Failed to process {filename} (attempt {fail_cnt}/2): {pe}", sound="Basso")
+                            file_size_history[filepath] = (current_size, 0)
 
             # Cleanup deleted files from history
             for track_p in list(file_size_history.keys()):

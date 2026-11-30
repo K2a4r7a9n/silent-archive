@@ -16,6 +16,7 @@ Prevents runaway paid-tier Gemini bills while preserving studio output quality:
 """
 
 import argparse
+import contextvars
 import copy
 import fcntl
 import json
@@ -30,6 +31,7 @@ from typing import Any, Optional, Tuple
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_LEDGER_PATH = os.path.join(BASE_DIR, "logs", "gemini_spend_ledger.json")
+_ACTIVE_EPISODE_CTX: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("sa_episode_spend", default=None)
 
 logger = logging.getLogger("gemini_cost_guard")
 logging.getLogger("google_genai._api_client").setLevel(logging.ERROR)
@@ -123,8 +125,20 @@ def load_budget_limits() -> dict:
         "monthly_budget_usd": _f("GEMINI_MONTHLY_BUDGET_USD", 10.00),
         "daily_image_cap": _i("GEMINI_DAILY_IMAGE_CAP", 5),
         "hourly_call_cap": _i("GEMINI_HOURLY_CALL_CAP", 40),
+        "per_episode_budget_usd": _f("GEMINI_PER_EPISODE_BUDGET_USD", 0.15),
         "warn_pct": min(1.0, max(0.1, _f("GEMINI_WARN_PCT", 0.75))),
     }
+
+
+@contextmanager
+def episode_spend_scope(episode_key: str):
+    """Tracks and bounds cumulative Gemini spend within a single processed episode."""
+    scope = {"key": str(episode_key or "episode"), "usd": 0.0}
+    token = _ACTIVE_EPISODE_CTX.set(scope)
+    try:
+        yield scope
+    finally:
+        _ACTIVE_EPISODE_CTX.reset(token)
 
 
 def _normalize_model_name(model_name: str) -> str:
@@ -339,6 +353,13 @@ def check_budget_available(
             f"Monthly Gemini USD budget reached (${monthly_usd:.4f}/${limits['monthly_budget_usd']:.2f} "
             f"in {month_key}; task={task})"
         )
+    ep_scope = _ACTIVE_EPISODE_CTX.get()
+    if isinstance(ep_scope, dict) and limits.get("per_episode_budget_usd", 0.0) > 0.0:
+        if float(ep_scope.get("usd", 0.0)) >= limits["per_episode_budget_usd"]:
+            return False, (
+                f"Per-episode Gemini USD budget reached (${ep_scope['usd']:.4f}/"
+                f"${limits['per_episode_budget_usd']:.2f} for {ep_scope.get('key', 'episode')}; task={task})"
+            )
     return True, "ok"
 
 
@@ -412,6 +433,10 @@ def record_usage(
             notify_warn = True
 
         _save_ledger_unlocked(ledger_file, data)
+
+    ep_scope = _ACTIVE_EPISODE_CTX.get()
+    if isinstance(ep_scope, dict):
+        ep_scope["usd"] = round(float(ep_scope.get("usd", 0.0)) + float(est_usd), 6)
 
     if notify_cap:
         msg = f"Daily Gemini budget reached: ${daily_total_usd:.2f} / ${limits['daily_budget_usd']:.2f}. Pausing non-critical AI calls."

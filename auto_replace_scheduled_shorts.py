@@ -145,8 +145,18 @@ def main():
 
         # 3. Post Pinned Conversion Comment
         try:
-            from auto_comment_daemon import post_pinned_comment_on_short
-            post_pinned_comment_on_short(yt, new_vid_id, game, part, playlist_url)
+            from auto_comment_daemon import build_comment_text
+            comment_body = build_comment_text(title, new_vid_id, description=desc)
+            if comment_body:
+                yt.commentThreads().insert(
+                    part="snippet",
+                    body={
+                        "snippet": {
+                            "videoId": new_vid_id,
+                            "topLevelComment": {"snippet": {"textOriginal": comment_body}},
+                        }
+                    },
+                ).execute()
         except Exception as ce:
             print(f"Comment note: {ce}")
 
