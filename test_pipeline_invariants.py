@@ -1133,6 +1133,24 @@ def run_all_invariant_checks() -> int:
     if os.path.exists(_p19_w) and "sa_music_shield_v3" not in (am_mod._probe_container_metadata(_p19_w).get("comment") or ""):
         fail("_probe_container_metadata failed to read uppercase COMMENT tag from part 19.webm!")
 
+    if "WINDOW BAR AUTO-DISCOVERY" in w_src:
+        fail("video_folder_watcher.py still contains blind WINDOW BAR AUTO-DISCOVERY!")
+    from audit_gatekeeper import PreflightAuditGatekeeper
+    _gk_gtavi = PreflightAuditGatekeeper(
+        {
+            "game_title": "Unknown Misclassified Game",
+            "title": "Street Encounter",
+            "chapters": ["03:27 - Navigating Leonside Keys"],
+            "description": "",
+            "tags": ["a"] * 5,
+            "thumbnail_path": "",
+        },
+        base_dir=BASE_DIR,
+    )
+    _gk_gtavi.audit_copyright_music_shield()
+    if not any("COPYRIGHT SHIELD MISSING" in f for f in _gk_gtavi.critical_failures):
+        fail("audit_gatekeeper.py failed content-based GTA VI world-marker Copyright Shield check!")
+
     ok("Section 9 verified: 5-Pillar Audio/Video, Ambiance Archive Mode, Story-RPG Comms Guard, Zero-Filler Shorts Gate, Copy Variety, Mail/Codes/Patch Notes, 5 High-ROI Algorithm Upgrades & Studio-Grade Growth/Production Lock")
 
     print("\n" + "=" * 68)

@@ -854,7 +854,18 @@ class PreflightAuditGatekeeper:
         video_path = self.meta.get("video_path") or self.meta.get("video_file") or ""
         try:
             from copyright_music_shield import SHIELD_COMMENT_TAG, SHIELD_VERSION, requires_copyright_music_shield
-            if not requires_copyright_music_shield(game_title, video_path):
+            content_blob = " ".join([
+                game_title,
+                str(self.meta.get("title") or ""),
+                str(self.meta.get("dynamic_subtitle") or ""),
+                str(self.meta.get("description") or ""),
+                " ".join(str(c) for c in (self.meta.get("chapters") or [])),
+            ]).lower()
+            has_gta_world_marker = any(
+                mk in content_blob
+                for mk in ("leonida", "vice city", "leonside", "lucia", "jason", "brian & donnie")
+            )
+            if not requires_copyright_music_shield(game_title, video_path) and not has_gta_world_marker:
                 return
 
             sh_meta = self.meta.get("copyright_music_shield") or {}

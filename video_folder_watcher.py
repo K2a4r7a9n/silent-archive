@@ -1447,20 +1447,6 @@ def detect_game_from_video(video_path, filename):
                                 logger.info(f"🪟 [WINDOW BAR OCR] Matched known game '{gname}' from title bar ('{clean_bar}')")
                                 _persist_split_cache(gname)
                                 return gname, 0.96
-
-                        words_bar = clean_bar.split()
-                        alpha_cnt = sum(c.isalpha() for c in clean_bar)
-                        if (
-                            2 <= len(words_bar) <= 4
-                            and 4 <= len(clean_bar) <= 32
-                            and (alpha_cnt / max(1, len(clean_bar))) >= 0.80
-                            and not any(gw in low_bar for gw in generic_bar_words)
-                        ):
-                            canon_title = " ".join(w_b if w_b.isupper() and len(w_b) <= 4 else w_b.capitalize() for w_b in words_bar)
-                            logger.info(f"🪟 [WINDOW BAR AUTO-DISCOVERY] Onboarding game '{canon_title}' from macOS title bar")
-                            get_or_discover_game_data(canon_title)
-                            _persist_split_cache(canon_title)
-                            return canon_title, 0.95
         except Exception as wb_err:
             logger.debug(f"Window bar OCR note: {wb_err}")
 
@@ -1506,19 +1492,22 @@ def detect_game_from_video(video_path, filename):
             from PIL import Image
             from thumbnail_studio import _get_gemini_client
             vis_client = _get_gemini_client(timeout_ms=25000)
-            vis_frame = os.path.join(temp_sample_dir, "sample_1.jpg")
-            if not os.path.exists(vis_frame):
-                vis_frame = os.path.join(temp_sample_dir, "sample_0.jpg")
-            if vis_client and os.path.exists(vis_frame):
+            vis_frames = [
+                os.path.join(temp_sample_dir, nm)
+                for nm in ("sample_1.jpg", "sample_2.jpg", "sample_0.jpg")
+                if os.path.exists(os.path.join(temp_sample_dir, nm))
+            ][:2]
+            if vis_client and vis_frames:
                 from gemini_cost_guard import guarded_generate_content
-                with Image.open(vis_frame) as im_v:
-                    im_v_rgb = im_v.convert("RGB").resize((960, 540), Image.Resampling.LANCZOS)
+                vis_imgs = []
+                for vf in vis_frames:
+                    with Image.open(vf) as im_v:
+                        vis_imgs.append(im_v.convert("RGB").resize((960, 540), Image.Resampling.LANCZOS))
                 v_resp = guarded_generate_content(
                     vis_client,
                     model="gemini-3.5-flash-lite",
-                    contents=[
-                        im_v_rgb,
-                        "Identify the exact video game shown in this gameplay screenshot (e.g. Grand Theft Auto VI, Call of Duty: Modern Warfare 4 DMZ, Clicky Islands). Reply with ONLY the canonical game title."
+                    contents=vis_imgs + [
+                        "Identify the exact video game shown in these gameplay screenshots (e.g. Grand Theft Auto VI, Call of Duty: Modern Warfare 4 DMZ, Clicky Islands). Reply with ONLY the canonical game title."
                     ],
                     task="watcher_game_id",
                     thinking_budget=0,
@@ -1526,6 +1515,13 @@ def detect_game_from_video(video_path, filename):
                 )
                 vis_raw = re.sub(r"[\"'`]+", "", (v_resp.text or "").strip().splitlines()[0]).strip(" .:")
                 vis_low = vis_raw.lower()
+                try:
+                    _rec_mtime = os.path.getmtime(video_path)
+                except Exception:
+                    _rec_mtime = 0
+                if _rec_mtime >= 1795046400 and re.fullmatch(r"(?:grand theft auto\s*v|gta\s*(?:v|5))", vis_low):
+                    vis_raw = "Grand Theft Auto VI"
+                    vis_low = vis_raw.lower()
                 if vis_raw and "unknown" not in vis_low and len(vis_raw) <= 55:
                     if is_priority_launch_game(vis_raw) or "grand theft auto" in vis_low or "gta 6" in vis_low or "gta vi" in vis_low:
                         logger.info(f"🌴 [GEMINI VISION GAME DETECT] Identified Launch-Priority 'Grand Theft Auto VI' from frame ('{vis_raw}')")

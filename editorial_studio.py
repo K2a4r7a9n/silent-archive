@@ -296,7 +296,7 @@ def identify_game_title_fast(video_path: str) -> str:
     tmp_dir = tempfile.mkdtemp(prefix="sa_id_game_")
     try:
         imgs = []
-        for idx, frac in enumerate((0.15, 0.45)):
+        for idx, frac in enumerate((0.15, 0.45, 0.75)):
             fp = os.path.join(tmp_dir, f"f_{idx}.jpg")
             subprocess.run(
                 [
@@ -328,6 +328,12 @@ def identify_game_title_fast(video_path: str) -> str:
                     max_output_tokens=64,
                 )
                 txt = (resp.text or "").strip().splitlines()[0].strip(" \"'*`")
+                try:
+                    rec_mt = os.path.getmtime(video_path)
+                except Exception:
+                    rec_mt = 0
+                if rec_mt >= 1795046400 and re.fullmatch(r"(?:grand theft auto\s*v|gta\s*(?:v|5))", txt.lower()):
+                    txt = "Grand Theft Auto VI"
                 if txt and len(txt) <= 80:
                     if cache_key:
                         try:
