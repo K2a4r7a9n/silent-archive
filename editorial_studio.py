@@ -1247,7 +1247,8 @@ def splice_studio_intro_and_outro(
             return res_empty
 
         # 2. Decide per-end mode: Direct Audio Duck vs Calm B-Roll Splicing
-        allow_broll = bool(prof.get("allow_broll_prepend_append", True))
+        is_webm_src = os.path.splitext(video_path)[1].lower() == ".webm"
+        allow_broll = bool(prof.get("allow_broll_prepend_append", True)) and not is_webm_src
         intro_mode = "none"
         if intro_dur > 0.1:
             if is_head_calm_and_speech_free(video_path, intro_dur + 1.0, speech_profile) or not allow_broll:

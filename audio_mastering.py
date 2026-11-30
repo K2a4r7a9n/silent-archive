@@ -885,11 +885,12 @@ def _probe_container_metadata(video_path: str) -> dict:
         d = json.loads(r.stdout)
         fmt = d.get("format", {})
         tags = fmt.get("tags", {}) or {}
+        tags_l = {str(k).lower(): v for k, v in tags.items()}
         out["duration"] = float(fmt.get("duration", 0.0) or 0.0)
         out["has_audio"] = any(s.get("codec_type") == "audio" for s in d.get("streams", []))
-        out["comment"] = str(tags.get("comment") or tags.get("©cmt") or "")
-        out["creation_time"] = str(tags.get("creation_time") or "")
-        out["apple_date"] = str(tags.get("com.apple.quicktime.creationdate") or "")
+        out["comment"] = str(tags_l.get("comment") or tags.get("©cmt") or "")
+        out["creation_time"] = str(tags_l.get("creation_time") or "")
+        out["apple_date"] = str(tags_l.get("com.apple.quicktime.creationdate") or "")
     except Exception:
         pass
     return out

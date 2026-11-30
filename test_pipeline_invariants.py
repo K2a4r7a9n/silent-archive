@@ -1124,6 +1124,15 @@ def run_all_invariant_checks() -> int:
     if not rme_mod.is_remotion_ready():
         fail("remotion_motion_engine.is_remotion_ready() returned False!")
 
+    # WebM case-insensitive COMMENT probing & PS5 4K HDR direct-duck outro safety
+    am_src_webm = open(os.path.join(BASE_DIR, "audio_mastering.py"), encoding="utf-8").read()
+    es_src_webm = open(os.path.join(BASE_DIR, "editorial_studio.py"), encoding="utf-8").read()
+    if "tags_l" not in am_src_webm or ".webm" not in es_src_webm or "is_webm_src" not in es_src_webm:
+        fail("Missing WebM case-insensitive COMMENT probing or direct_duck outro guard!")
+    _p19_w = os.path.join(BASE_DIR, "processed", "Grand_Theft_Auto_VI", "Grand_Theft_Auto_VI_part 19.webm")
+    if os.path.exists(_p19_w) and "sa_music_shield_v3" not in (am_mod._probe_container_metadata(_p19_w).get("comment") or ""):
+        fail("_probe_container_metadata failed to read uppercase COMMENT tag from part 19.webm!")
+
     ok("Section 9 verified: 5-Pillar Audio/Video, Ambiance Archive Mode, Story-RPG Comms Guard, Zero-Filler Shorts Gate, Copy Variety, Mail/Codes/Patch Notes, 5 High-ROI Algorithm Upgrades & Studio-Grade Growth/Production Lock")
 
     print("\n" + "=" * 68)
