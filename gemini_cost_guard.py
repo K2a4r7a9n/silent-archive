@@ -8,10 +8,10 @@ Prevents runaway paid-tier Gemini bills while preserving studio output quality:
 2. Tracks exact input, output, thinking tokens, image counts, and conservative
    upper-bound USD spend per model and per task in `logs/gemini_spend_ledger.json`.
 3. Enforces hard configurable caps via environment / `.env` overrides:
-   - GEMINI_DAILY_BUDGET_USD   (default: 3.00)
-   - GEMINI_MONTHLY_BUDGET_USD (default: 35.00)
-   - GEMINI_DAILY_IMAGE_CAP    (default: 25)
-   - GEMINI_HOURLY_CALL_CAP    (default: 120)
+   - GEMINI_DAILY_BUDGET_USD   (default: 1.00)
+   - GEMINI_MONTHLY_BUDGET_USD (default: 10.00)
+   - GEMINI_DAILY_IMAGE_CAP    (default: 5)
+   - GEMINI_HOURLY_CALL_CAP    (default: 40)
    - GEMINI_WARN_PCT           (default: 0.75)
 """
 
@@ -65,6 +65,18 @@ DEFAULT_PRICING = {"in": 0.50, "out": 3.00, "per_img": 0.0}
 # Models discovered at runtime not to support ThinkingConfig
 _NO_THINKING_MODELS: set[str] = set()
 
+# Non-reasoning structured extraction / classification / audit tasks where paid thinking tokens are disabled
+NO_THINKING_TASKS = frozenset({
+    "chapters",
+    "shorts_dynamic_pick",
+    "shorts_combat_pick",
+    "editorial_split_coarse",
+    "editorial_split_fine",
+    "thumbnail_audit",
+    "thumbnail_art_director",
+    "video_editor_ios",
+})
+
 
 class GeminiBudgetExceeded(RuntimeError):
     """Raised when a Gemini API call would exceed configured spend or rate caps."""
@@ -107,10 +119,10 @@ def load_budget_limits() -> dict:
             return d
 
     return {
-        "daily_budget_usd": _f("GEMINI_DAILY_BUDGET_USD", 3.00),
-        "monthly_budget_usd": _f("GEMINI_MONTHLY_BUDGET_USD", 35.00),
-        "daily_image_cap": _i("GEMINI_DAILY_IMAGE_CAP", 25),
-        "hourly_call_cap": _i("GEMINI_HOURLY_CALL_CAP", 120),
+        "daily_budget_usd": _f("GEMINI_DAILY_BUDGET_USD", 1.00),
+        "monthly_budget_usd": _f("GEMINI_MONTHLY_BUDGET_USD", 10.00),
+        "daily_image_cap": _i("GEMINI_DAILY_IMAGE_CAP", 5),
+        "hourly_call_cap": _i("GEMINI_HOURLY_CALL_CAP", 40),
         "warn_pct": min(1.0, max(0.1, _f("GEMINI_WARN_PCT", 0.75))),
     }
 
@@ -515,6 +527,9 @@ def guarded_generate_content(
     low_m = norm_model.lower()
     eff_is_image = bool(is_image or "image" in low_m or "banana" in low_m)
 
+    if str(task or "").strip() in NO_THINKING_TASKS and _read_env_setting("GEMINI_ALLOW_THINKING", "0") != "1":
+        thinking_budget = 0
+
     allowed, reason = check_budget_available(task=task, is_image=eff_is_image, ledger_path=ledger_path)
     if not allowed:
         logger.warning(f"🛑 [GEMINI BUDGET] Blocked {task} call to {norm_model}: {reason}")
@@ -563,6 +578,9 @@ def guarded_rest_generate_content(
     norm_model = _normalize_model_name(model)
     low_m = norm_model.lower()
     eff_is_image = bool("image" in low_m or "banana" in low_m)
+
+    if str(task or "").strip() in NO_THINKING_TASKS and _read_env_setting("GEMINI_ALLOW_THINKING", "0") != "1":
+        thinking_budget = 0
 
     allowed, reason = check_budget_available(task=task, is_image=eff_is_image, ledger_path=ledger_path)
     if not allowed:

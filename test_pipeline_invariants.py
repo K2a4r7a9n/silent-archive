@@ -352,6 +352,93 @@ def run_all_invariant_checks() -> int:
     if "cached_in_video" not in inspect.signature(viom.resolve_effective_voice_tracks).parameters:
         fail("voice_intro_outro_mixer.resolve_effective_voice_tracks missing cached_in_video parameter!")
 
+    # Local-First Cost Policy Invariants: tight budget caps, zero-thinking non-reasoning tasks, $0.00 Local-First poster
+    orig_caps = {
+        k: os.environ.get(k)
+        for k in ("GEMINI_DAILY_BUDGET_USD", "GEMINI_MONTHLY_BUDGET_USD", "GEMINI_DAILY_IMAGE_CAP", "GEMINI_HOURLY_CALL_CAP")
+    }
+    try:
+        for k in orig_caps:
+            os.environ.pop(k, None)
+        lim_now = gcg.load_budget_limits()
+        if (
+            lim_now["daily_budget_usd"] > 1.00
+            or lim_now["monthly_budget_usd"] > 10.00
+            or lim_now["daily_image_cap"] > 5
+            or lim_now["hourly_call_cap"] > 40
+        ):
+            fail(f"Gemini budget caps not tightened properly: {lim_now}")
+    finally:
+        for k, old_v in orig_caps.items():
+            if old_v is not None:
+                os.environ[k] = old_v
+
+    for req_nt in ("chapters", "shorts_dynamic_pick", "shorts_combat_pick", "editorial_split_coarse"):
+        if req_nt not in gcg.NO_THINKING_TASKS:
+            fail(f"gemini_cost_guard.NO_THINKING_TASKS missing '{req_nt}'")
+
+    from PIL import Image, ImageDraw
+    with tempfile.TemporaryDirectory(prefix="sa_local_poster_") as td_lp:
+        crisp_kf = os.path.join(td_lp, "crisp_1080p.jpg")
+        dark_kf = os.path.join(td_lp, "flat_dark.jpg")
+        port_kf = os.path.join(td_lp, "portrait_mobile.jpg")
+
+        # 1) Crisp textured 1920x1080 gameplay-like frame
+        im_crisp = Image.new("RGB", (1920, 1080), (42, 68, 92))
+        cdrw = ImageDraw.Draw(im_crisp)
+        for ix in range(0, 1920, 64):
+            cdrw.line([(ix, 180), (ix + 220, 1080)], fill=(210, 165, 95), width=6)
+        for iy in range(200, 980, 72):
+            cdrw.rectangle([180, iy, 1740, iy + 24], fill=(120, 155, 185))
+        cdrw.ellipse([1120, 260, 1700, 880], fill=(225, 115, 70), outline=(244, 241, 234), width=8)
+        im_crisp.save(crisp_kf, "JPEG", quality=92)
+
+        # 2) Flat dark frame & 3) Portrait mobile frame
+        Image.new("RGB", (1920, 1080), (8, 8, 10)).save(dark_kf, "JPEG", quality=90)
+        Image.new("RGB", (1080, 1920), (80, 95, 120)).save(port_kf, "JPEG", quality=90)
+
+        q_ok = thumbnail_studio.evaluate_local_keyframe_quality(crisp_kf, is_clean_art_bank=False)
+        q_dark = thumbnail_studio.evaluate_local_keyframe_quality(dark_kf, is_clean_art_bank=False)
+        q_port = thumbnail_studio.evaluate_local_keyframe_quality(port_kf, is_clean_art_bank=False)
+        if not q_ok.get("meets_standard"):
+            fail(f"evaluate_local_keyframe_quality rejected crisp 1080p frame: {q_ok}")
+        if q_dark.get("meets_standard") or q_port.get("meets_standard"):
+            fail(f"evaluate_local_keyframe_quality failed to reject dark/portrait frame: dark={q_dark}, port={q_port}")
+
+        orig_gemini_gen = thumbnail_studio.generate_baked_master_with_gemini
+        def _forbid_gemini(*args, **kwargs):
+            raise AssertionError("generate_baked_master_with_gemini must NOT run on a crisp local keyframe!")
+
+        thumbnail_studio.generate_baked_master_with_gemini = _forbid_gemini
+        try:
+            test_meta = {
+                "game_title": "Grand Theft Auto VI",
+                "part_num": 999,
+                "dynamic_subtitle": "Vice Beach Patrol",
+                "keyframes": [{"file_path": crisp_kf, "aesthetic_score": 88}],
+            }
+            rendered_local = thumbnail_studio.compose_studio_thumbnail(crisp_kf, test_meta, variant="A")
+            if test_meta.get("poster_source") != "local_keyframe_collector" or not test_meta.get("is_collector_poster"):
+                fail(f"Expected local_keyframe_collector poster metadata, got {test_meta.get('poster_source')} / {test_meta.get('is_collector_poster')}")
+            out_test_jpg = os.path.join(td_lp, "local_poster_999.jpg")
+            thumbnail_studio.save_optimal_jpeg(rendered_local, out_test_jpg)
+            chk_local = audit_thumbnail_integrity(
+                out_test_jpg,
+                expected_game="Grand Theft Auto VI",
+                expected_part=999,
+                expected_subtitle="Vice Beach Patrol",
+                use_vision_llm=False,
+            )
+            if not chk_local.get("passed"):
+                fail(f"Local-First Collector Poster failed integrity audit: {chk_local}")
+        finally:
+            thumbnail_studio.generate_baked_master_with_gemini = orig_gemini_gen
+
+    from quota_ledger import QuotaLedger
+    can_aff_res = QuotaLedger().can_afford("token.json", "set_thumbnail")
+    if not isinstance(can_aff_res, bool):
+        fail(f"QuotaLedger.can_afford did not return bool: {can_aff_res!r}")
+
     ok("Gemini Cost Guard, Spend Ledger, image loop-break, and duplicate-call guards verified")
 
     # --- 8. Pipeline Efficiency, Retention & Zero-Decay Persistence Invariants ---

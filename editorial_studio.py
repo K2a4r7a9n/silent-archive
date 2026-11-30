@@ -32,8 +32,8 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 GAME_ID_CACHE_PATH = os.path.join(BASE_DIR, "logs", ".game_id_cache.json")
 
 GEMINI_EDITORIAL_VISION_MODELS = (
-    "gemini-2.5-flash",
     "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
     "gemini-3-flash-preview",
 )
 
@@ -659,7 +659,7 @@ def find_studio_split_boundary(
                     model=m_name,
                     contents=[coarse_sheet, prompt_a],
                     task="editorial_split_coarse",
-                    thinking_budget=384,
+                    thinking_budget=0,
                     max_output_tokens=900,
                 )
                 m_j = re.search(r"\{.*\}", resp.text or "", flags=re.S)

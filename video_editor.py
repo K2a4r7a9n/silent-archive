@@ -974,6 +974,14 @@ def detect_ios_homescreen_excursions(video_path: str, dur: float = 0.0, step_sec
     flagged_hits = {}  # ts -> reason
     scene_shift_times = set()
     frame_map = {}
+    frame_hists = {}
+    top_bar_stats = {}
+    diff_vals = {}
+
+    def _hist16(gray_img):
+        raw_h = gray_img.histogram()
+        tot = float(sum(raw_h) or 1)
+        return [sum(raw_h[i * 16:(i + 1) * 16]) / tot for i in range(16)]
 
     try:
         with ThreadPoolExecutor(max_workers=8) as ex:
@@ -988,9 +996,14 @@ def detect_ios_homescreen_excursions(video_path: str, dur: float = 0.0, step_sec
                 with Image.open(fp) as im_raw:
                     gray = im_raw.convert("L")
                     w, h = gray.size
+                    frame_hists[ts] = _hist16(gray)
+                    tb_stat = ImageStat.Stat(gray.crop((0, 0, w, max(12, int(h * 0.04)))))
+                    top_bar_stats[ts] = (float(tb_stat.mean[0]), float(tb_stat.stddev[0]))
+
                     small = gray.resize((96, 160))
                     if prev_small is not None:
-                        d_val = ImageStat.Stat(ImageChops.difference(small, prev_small)).mean[0]
+                        d_val = float(ImageStat.Stat(ImageChops.difference(small, prev_small)).mean[0])
+                        diff_vals[ts] = d_val
                         if d_val >= 8.0:
                             scene_shift_times.add(ts)
                     prev_small = small
@@ -1008,21 +1021,33 @@ def detect_ios_homescreen_excursions(video_path: str, dur: float = 0.0, step_sec
             except Exception:
                 continue
 
-        # Build candidate timestamps for Gemini Vision inspection:
-        # Include all scene_shift_times (+/- 2s neighbors), head/tail frames, and every 6s across the video
+        # Local histogram & top-bar anomaly detector ($0.00): only escalate to Gemini Vision on real anomalies
+        med_hist = None
+        local_visual_anomalies = set()
+        if frame_hists:
+            hist_vals = list(frame_hists.values())
+            n_h = len(hist_vals)
+            med_hist = [sorted(hv[b] for hv in hist_vals)[n_h // 2] for b in range(16)]
+            tb_means = sorted(v[0] for v in top_bar_stats.values())
+            med_top_mean = tb_means[len(tb_means) // 2] if tb_means else 50.0
+            for ts_k, hv in frame_hists.items():
+                d_v = diff_vals.get(ts_k, 0.0)
+                hist_l1 = sum(abs(a - b) for a, b in zip(hv, med_hist))
+                tb_m, tb_s = top_bar_stats.get(ts_k, (med_top_mean, 20.0))
+                if (
+                    (d_v >= 15.0 and hist_l1 >= 0.35)
+                    or (abs(tb_m - med_top_mean) >= 35.0 and (tb_m > 185.0 or (tb_s < 8.0 and d_v >= 12.0)))
+                    or ((ts_k <= 4.0 or ts_k >= dur - 4.0) and d_v >= 14.0)
+                ):
+                    local_visual_anomalies.add(ts_k)
+
         vision_candidates = sorted({
             ts for ts in frame_map
-            if (
-                ts in scene_shift_times
-                or any(abs(ts - st) <= 2.5 for st in scene_shift_times)
-                or ts <= 8.0
-                or ts >= dur - 8.0
-                or int(ts) % 6 <= 1
-            )
+            if any(abs(ts - at) <= 2.0 for at in local_visual_anomalies)
         })
 
         api_key = _load_gemini_key_for_editor()
-        if api_key and vision_candidates:
+        if api_key and local_visual_anomalies and vision_candidates:
             try:
                 from google import genai
                 client = genai.Client(api_key=api_key)
@@ -1124,7 +1149,37 @@ def detect_ios_homescreen_excursions(video_path: str, dur: float = 0.0, step_sec
             exact_start = max(0.0, c_start_rough - float(step_sec))
             exact_end = min(dur, c_end_rough + float(step_sec))
 
-            if api_key and fine_valid:
+            # Local 0.5s boundary refinement first ($0.00): OCR + modal + histogram divergence
+            local_bad_ts = []
+            for t_v, f_p in fine_valid:
+                try:
+                    with Image.open(f_p) as f_im:
+                        fg_l = f_im.convert("L")
+                        fw, fh = fg_l.size
+                        is_bad = bool(_detect_ios_center_modal_popup(fg_l))
+                        if not is_bad and has_ocr:
+                            ftxt = pytesseract.image_to_string(fg_l, config="--psm 6").lower()
+                            ttxt = pytesseract.image_to_string(fg_l.crop((0, 0, fw, max(16, int(fh * 0.06)))), config="--psm 6").lower()
+                            is_bad = bool(_is_ios_homescreen_ocr(ftxt, ttxt))
+                        if not is_bad and med_hist is not None:
+                            h_l1 = sum(abs(a - b) for a, b in zip(_hist16(fg_l), med_hist))
+                            if h_l1 >= 0.35:
+                                is_bad = True
+                        if is_bad:
+                            local_bad_ts.append(t_v)
+                except Exception:
+                    continue
+
+            local_boundary_clean = False
+            if local_bad_ts and fine_valid:
+                has_clean_before = (fine_valid[0][0] < local_bad_ts[0]) or local_bad_ts[0] <= 1.0
+                has_clean_after = (fine_valid[-1][0] > local_bad_ts[-1]) or local_bad_ts[-1] >= (dur - 1.0)
+                if has_clean_before and has_clean_after:
+                    exact_start = float(local_bad_ts[0])
+                    exact_end = float(local_bad_ts[-1])
+                    local_boundary_clean = True
+
+            if api_key and fine_valid and not local_boundary_clean:
                 try:
                     from google import genai
                     client = genai.Client(api_key=api_key)

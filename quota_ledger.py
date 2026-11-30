@@ -278,6 +278,17 @@ class QuotaLedger:
             for t in discover_token_files()
         }
 
+    def can_afford(self, token_name, operation="list") -> bool:
+        """Returns True if `token_name` has enough remaining quota units for `operation`."""
+        if operation == "upload" and self._is_upload_exhausted(token_name):
+            return False
+        cost = OPERATION_COSTS.get(operation, 1)
+        tok_entry = self.data.get("tokens", {}).get(token_name)
+        if not isinstance(tok_entry, dict):
+            return False
+        rem = int(tok_entry.get("remaining", DAILY_QUOTA_LIMIT))
+        return rem >= cost
+
     def get_best_token(self, operation="read"):
         """
         - For 'upload': picks the first token with >= 1650 units (upload 1600 + thumbnail 50)

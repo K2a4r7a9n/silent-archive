@@ -3441,28 +3441,31 @@ def process_video_file(video_path):
         )
         if not int_res.get("passed", True):
             logger.warning(f"⚠️ Thumbnail integrity warning for {os.path.basename(thumb_path)}: {int_res.get('issues')} — triggering automatic regeneration/fallback...")
-            try:
-                retry_meta = dict(thumb_meta)
-                retry_meta["force_regen"] = True
-                retry_meta["corrective_prompt_addition"] = (
-                    (int_res.get("corrective_prompt_addition") or "")
-                    + " CRITICAL: Paint all four corners edge-to-edge with rich watercolor/ink environmental detail — zero solid black corners or dark corner smudges."
-                ).strip()
-                retry_img = compose_studio_thumbnail(bg_art_path, retry_meta, variant="A")
-                retry_pkg = export_studio_package(retry_img, master_out, game_title, part_num, metadata=retry_meta)
-                thumb_path = retry_pkg["master_16_9"]
-                sq_path = retry_pkg.get("community_1_1") or sq_path
-                thumb_package = retry_pkg
-                enforce_file_size_limit(thumb_path)
-                int_res = audit_thumbnail_integrity(
-                    thumb_path,
-                    expected_game=game_title,
-                    expected_part=None if is_ambiance else part_num,
-                    expected_subtitle=subtitle,
-                    expected_date=date_badge if is_afk else "",
-                )
-            except Exception as regen_err:
-                logger.warning(f"Thumbnail integrity auto-regeneration notice: {regen_err}")
+            if thumb_meta.get("poster_source") != "gemini_escalated_poster":
+                try:
+                    retry_meta = dict(thumb_meta)
+                    retry_meta["force_regen"] = True
+                    retry_meta["corrective_prompt_addition"] = (
+                        (int_res.get("corrective_prompt_addition") or "")
+                        + " CRITICAL: Paint all four corners edge-to-edge with rich watercolor/ink environmental detail — zero solid black corners or dark corner smudges."
+                    ).strip()
+                    retry_img = compose_studio_thumbnail(bg_art_path, retry_meta, variant="A")
+                    retry_pkg = export_studio_package(retry_img, master_out, game_title, part_num, metadata=retry_meta)
+                    thumb_path = retry_pkg["master_16_9"]
+                    sq_path = retry_pkg.get("community_1_1") or sq_path
+                    thumb_package = retry_pkg
+                    enforce_file_size_limit(thumb_path)
+                    int_res = audit_thumbnail_integrity(
+                        thumb_path,
+                        expected_game=game_title,
+                        expected_part=None if is_ambiance else part_num,
+                        expected_subtitle=subtitle,
+                        expected_date=date_badge if is_afk else "",
+                    )
+                except Exception as regen_err:
+                    logger.warning(f"Thumbnail integrity auto-regeneration notice: {regen_err}")
+            else:
+                logger.info("ℹ️ Skipping paid Gemini retry on already-escalated poster; checking clean Variant B fallback.")
             if not int_res.get("passed", True) and thumb_variant_b and thumb_variant_b != thumb_path and os.path.exists(thumb_variant_b):
                 try:
                     vb_chk = audit_thumbnail_integrity(

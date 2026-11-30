@@ -25,6 +25,7 @@ import re
 import json
 import time
 import math
+import tempfile
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance, ImageOps, ImageStat
 
@@ -1380,16 +1381,34 @@ def generate_baked_master_with_gemini(
         if ref_cand and os.path.exists(ref_cand):
             candidate_kfs.append(ref_cand)
 
-    ad_res = synthesize_poster_art_director_brief(
-        vision_client,
-        candidate_kfs[:5],
-        game_title,
-        part_num,
-        subtitle=subtitle,
-        chapters=chapters,
-    )
-    keyframe_notes = ad_res.get("brief_text", "")
-    art_has_female = ad_res.get("has_female") if ad_res.get("raw") else None
+    chap_lines = [str(c).strip() for c in (chapters or []) if str(c).strip()]
+    def _has_rich_local_context():
+        non_generic = [
+            c for c in chap_lines
+            if not any(g in c.lower() for g in ("gameplay milestone", "scene transition", "chapter "))
+        ]
+        sub_words = [w for w in re.findall(r"[A-Za-z0-9]+", str(subtitle or "")) if len(w) >= 2]
+        return len(non_generic) >= 2 or len(sub_words) >= 3
+
+    keyframe_notes = ""
+    art_has_female = None
+    if _has_rich_local_context():
+        top_ch_txt = "; ".join(chap_lines[:6])
+        keyframe_notes = (
+            f"LOCAL EPISODE CONTEXT: Game='{game_title}' Part {part_num} | Subtitle='{subtitle}'"
+            + (f" | Verified Chapters: {top_ch_txt}" if top_ch_txt else "")
+        )[:850]
+    else:
+        ad_res = synthesize_poster_art_director_brief(
+            vision_client,
+            candidate_kfs[:5],
+            game_title,
+            part_num,
+            subtitle=subtitle,
+            chapters=chapters,
+        )
+        keyframe_notes = ad_res.get("brief_text", "")
+        art_has_female = ad_res.get("has_female") if ad_res.get("raw") else None
 
     base_prompt = build_baked_master_prompt(
         game_title=game_title,
@@ -1411,7 +1430,8 @@ def generate_baked_master_with_gemini(
     best_had_critical = True
     budget_blocked = False
 
-    for attempt in range(1, 3):
+    max_attempts = max(1, int(os.environ.get("GEMINI_THUMB_MAX_ATTEMPTS", "1")))
+    for attempt in range(1, max_attempts + 1):
         prompt = base_prompt
         if attempt > 1:
             feedback_clause = (
@@ -1471,7 +1491,7 @@ def generate_baked_master_with_gemini(
                             expected_date=creation_date,
                             expected_chapters=chapters,
                             art_director_brief=keyframe_notes,
-                            use_vision_llm=True
+                            use_vision_llm=False
                         )
                         if review.get("passed", True):
                             print(f"✅ [THUMBNAIL REVIEWER] Passed OCR + Multimodal Vision audit on attempt {attempt}: {out_path}")
@@ -2856,177 +2876,182 @@ def prepare_aspect_safe_16_9_canvas(raw_img, is_clean_art_bank=False, crop_box=N
     return raw_img.resize((1920, 1080), Image.Resampling.LANCZOS)
 
 
-def compose_studio_thumbnail(raw_keyframe_path, metadata, variant="A"):
+def evaluate_local_keyframe_quality(image_path, scored_keyframes=None, is_clean_art_bank=False) -> dict:
     """
-    Main Studio v4.0 Engine:
-    Prioritizes True Single-Shot Baked-In 3D Typography Master Thumbnails (*_baked_master.jpg)
-    where the game logo, PART X, and quest subtitle are physically forged out of the 3D scene's
-    materials, fire, mist, and neon in one pass (with zero PIL text pasted on top),
-    while maintaining clean un-lettered backgrounds for 1:1 & 9:16 companion cards and
-    3D Euclidean bevel normal-map lighting for Variant B / keyframe fallbacks.
+    Zero-cost local quality gate for Collector Poster keyframe selection.
+    Accepts crisp, well-exposed, low-clutter 16:9 keyframes and art-bank images;
+    rejects blurry, over/under-exposed, portrait/mobile, or menu-cluttered frames so
+    only genuinely deficient episodes escalate to paid Gemini generation.
+    """
+    reasons = []
+    metrics = {}
+    if not image_path or not isinstance(image_path, str) or not os.path.exists(image_path):
+        return {"meets_standard": False, "reasons": ["missing image path"], "metrics": metrics}
+
+    try:
+        with Image.open(image_path) as im_raw:
+            im_rgb = im_raw.convert("RGB")
+            w, h = im_rgb.size
+            metrics["width"] = w
+            metrics["height"] = h
+            aspect = w / float(max(1, h))
+            metrics["aspect"] = round(aspect, 3)
+
+            if w < 1280 or h < 720:
+                reasons.append(f"resolution below 720p ({w}x{h})")
+            if not is_clean_art_bank and aspect < 1.45:
+                reasons.append(f"non-landscape aspect ({w}x{h}, ratio={aspect:.2f})")
+
+            gray_eval = im_rgb.convert("L").resize((960, 540), Image.Resampling.BILINEAR)
+            g_stat = ImageStat.Stat(gray_eval)
+            mean_luma = float(g_stat.mean[0])
+            std_luma = float(g_stat.stddev[0])
+            edge_std = float(ImageStat.Stat(gray_eval.filter(ImageFilter.FIND_EDGES)).stddev[0])
+            metrics["mean_luma"] = round(mean_luma, 1)
+            metrics["std_luma"] = round(std_luma, 1)
+            metrics["edge_std"] = round(edge_std, 1)
+
+            if edge_std < 14.0:
+                reasons.append(f"soft/blurry frame (edge_std={edge_std:.1f} < 14.0)")
+            if mean_luma < 32.0 or mean_luma > 215.0:
+                reasons.append(f"poor exposure (mean_luma={mean_luma:.1f})")
+            if std_luma < 30.0:
+                reasons.append(f"flat contrast (std_luma={std_luma:.1f} < 30.0)")
+
+            if scored_keyframes and not is_clean_art_bank:
+                abs_target = os.path.abspath(image_path)
+                base_target = os.path.basename(image_path)
+                matched_score = None
+                for kf in scored_keyframes:
+                    if not isinstance(kf, dict):
+                        continue
+                    kp = str(kf.get("file_path") or "")
+                    if kp and (os.path.abspath(kp) == abs_target or os.path.basename(kp) == base_target):
+                        if kf.get("aesthetic_score") is not None:
+                            matched_score = float(kf["aesthetic_score"])
+                        break
+                if matched_score is not None:
+                    metrics["aesthetic_score"] = matched_score
+                    if matched_score < 68.0:
+                        reasons.append(f"aesthetic_score={matched_score:.1f} < 68.0")
+
+            if not is_clean_art_bank and w >= 640 and h >= 360:
+                try:
+                    import pytesseract
+                    center_crop = im_rgb.crop((
+                        int(w * 0.10),
+                        int(h * 0.10),
+                        int(w * 0.90),
+                        int(h * 0.85),
+                    )).convert("L").resize((960, 540), Image.Resampling.BILINEAR)
+                    ocr_data = pytesseract.image_to_data(
+                        center_crop, config="--psm 6", output_type=pytesseract.Output.DICT
+                    )
+                    words = []
+                    for raw_w, raw_conf in zip(ocr_data.get("text", []), ocr_data.get("conf", [])):
+                        try:
+                            conf_val = float(raw_conf)
+                        except Exception:
+                            conf_val = -1.0
+                        if conf_val < 55.0:
+                            continue
+                        cleaned = re.sub(r"[^A-Za-z0-9']", "", str(raw_w or ""))
+                        if (
+                            len(cleaned) >= 3
+                            and sum(1 for c in cleaned if c.isalpha()) >= 2
+                            and len(set(cleaned.lower())) >= 2
+                        ):
+                            words.append(cleaned)
+                    metrics["ocr_word_count"] = len(words)
+                    low_ocr = " ".join(words).lower()
+                    menu_hits = [
+                        kw for kw in ("settings", "inventory", "pause menu", "press any button", "loading...", "main menu")
+                        if kw in low_ocr
+                    ]
+                    if menu_hits:
+                        reasons.append(f"menu/loading UI detected ({', '.join(menu_hits)})")
+                    elif len(words) >= 14:
+                        reasons.append(f"heavy UI/text clutter ({len(words)} words)")
+                except Exception:
+                    pass
+    except Exception as exc:
+        reasons.append(f"image read error: {exc}")
+
+    return {"meets_standard": len(reasons) == 0, "reasons": reasons, "metrics": metrics}
+
+
+def _render_local_collector_poster(raw_keyframe_path, metadata, variant="A", is_clean_art_bank=False) -> Image.Image:
+    """
+    Renders a broadcast-grade 1920x1080 Collector Poster locally ($0.00) from a crisp
+    gameplay keyframe or art-bank plate with #F4F1EA border, full-bleed corners,
+    localized atmospheric top-left vignette, and uniform #F4F1EA Cinzel serif lockup.
     """
     game_title = metadata.get("game_title", "Game").strip()
     part_num = metadata.get("part_num", 1)
-    is_movie = metadata.get("is_compilation", False)
+    is_movie = bool(metadata.get("is_compilation", False))
     subtitle = metadata.get("dynamic_subtitle", "").strip()
     creation_date = metadata.get("creation_date") or metadata.get("content_date") or metadata.get("day_str", "")
-
-    # Pre-resolve or synthesize True Single-Shot Baked-In 3D Typography Master for both Variant A & Variant B
-    ep_chapters = _extract_chapters_from_metadata(metadata)
-    kf_paths = _select_subtitle_aligned_keyframes(
-        subtitle=subtitle,
-        chapters=ep_chapters,
-        keyframes=metadata.get("keyframes"),
-        fallback_path=raw_keyframe_path,
-        max_kfs=3,
-    )
-
-    force_regen = bool(metadata.get("force_regen"))
-    baked_master_path = None if force_regen else resolve_baked_master_thumbnail(game_title, part_num, subtitle, is_movie=is_movie)
-    if not baked_master_path and (variant == "A" or force_regen) and not metadata.get("_skip_gemini_poster_gen"):
-        baked_master_path = generate_baked_master_with_gemini(
-            game_title,
-            part_num,
-            subtitle=subtitle,
-            creation_date=creation_date,
-            is_movie=is_movie,
-            force_regen=force_regen,
-            reference_image_path=raw_keyframe_path,
-            chapters=ep_chapters,
-            keyframe_paths=kf_paths,
-            keyframes=metadata.get("keyframes"),
-        )
-
-    # 1. Resolve Clean Art Bank or Keyframe Background (for Companion Cards & Fallback)
-    chosen_bg_path = raw_keyframe_path
-    is_clean_art_bank = False
-    art_bank_cand = resolve_art_bank_background(game_title, part_num, subtitle)
-    if art_bank_cand and os.path.exists(art_bank_cand) and (variant == "A" or not raw_keyframe_path):
-        chosen_bg_path = art_bank_cand
-        is_clean_art_bank = True
-
     crop_box = metadata.get("secondary_crop_box") if variant == "B" else metadata.get("primary_crop_box")
 
     raw = None
-    if chosen_bg_path and os.path.exists(chosen_bg_path):
+    if raw_keyframe_path and os.path.exists(raw_keyframe_path):
         try:
-            raw_src = Image.open(chosen_bg_path).convert("RGB")
-            raw = prepare_aspect_safe_16_9_canvas(raw_src, is_clean_art_bank=is_clean_art_bank, crop_box=crop_box)
-        except OSError:
-            if raw_keyframe_path and os.path.exists(raw_keyframe_path) and raw_keyframe_path != chosen_bg_path:
-                try:
-                    raw_src = Image.open(raw_keyframe_path).convert("RGB")
-                    raw = prepare_aspect_safe_16_9_canvas(raw_src, is_clean_art_bank=False, crop_box=crop_box)
-                except OSError:
-                    pass
-    if raw is None and baked_master_path and os.path.exists(baked_master_path):
-        try:
-            raw = Image.open(baked_master_path).convert("RGB").resize((1920, 1080), Image.Resampling.LANCZOS)
-        except OSError:
-            pass
-    if raw is None:
-        raw = Image.new("RGB", (1920, 1080), (12, 16, 24))
+            with Image.open(raw_keyframe_path) as src_im:
+                raw_src = src_im.convert("RGB")
+                sw, sh = raw_src.size
+                if not is_clean_art_bank and crop_box is None and sw > int(sh * 0.85):
+                    # Subtle 3% outer trim strips thin HUD edge ticks without destroying composition
+                    tx = max(1, int(sw * 0.03))
+                    ty = max(1, int(sh * 0.03))
+                    trimmed = raw_src.crop((tx, ty, sw - tx, sh - ty))
+                    raw = prepare_aspect_safe_16_9_canvas(trimmed, is_clean_art_bank=True, crop_box=None)
+                else:
+                    raw = prepare_aspect_safe_16_9_canvas(raw_src, is_clean_art_bank=is_clean_art_bank, crop_box=crop_box)
+        except Exception:
+            raw = None
 
-    # Save reference to clean graded background for native 1:1 and 9:16 companion composition
+    if raw is None:
+        raw = Image.new("RGB", (1920, 1080), (14, 18, 26))
+
     grade_intensity = "ultra" if variant == "B" else "high"
     graded = apply_cinematic_studio_grade(raw, intensity=grade_intensity)
-    metadata["_clean_graded_bg_16_9"] = graded
+    if isinstance(metadata, dict):
+        metadata["_clean_graded_bg_16_9"] = graded
 
-    # 1.5 True Single-Shot Baked-In 3D Typography Master Priority (Variant A & Variant B)
-    if baked_master_path and os.path.exists(baked_master_path):
-        metadata["is_collector_poster"] = True
-        metadata["baked_master_path"] = baked_master_path
-        baked_src = Image.open(baked_master_path).convert("RGB")
-        if baked_src.size != (1920, 1080):
-            baked_src = baked_src.resize((1920, 1080), Image.Resampling.LANCZOS)
-        if variant == "B":
-            # Conceptual A/B Alternate: borderless full-bleed cinematic punch-in (strips outer 32px ivory frame)
-            bw_s, bh_s = baked_src.size
-            if bw_s >= 1280 and bh_s >= 720:
-                baked_src = baked_src.crop((32, 32, bw_s - 32, bh_s - 32)).resize((1920, 1080), Image.Resampling.LANCZOS)
-            c_boost = 1.10
-            s_boost = 1.10
-        else:
-            c_boost = 1.04
-            s_boost = 1.05
-        # Subtle micro-contrast & color polish + bottom-right YouTube duration-pill safe-zone vignette
-        baked_rgba = ImageEnhance.Contrast(baked_src).enhance(c_boost)
-        baked_rgba = ImageEnhance.Color(baked_rgba).enhance(s_boost).convert("RGBA")
-        w, h = baked_rgba.size
-        # Only apply a light scrim in the bottom-right duration safe-zone when the artwork corner is bright (> 165).
-        # Skipping moody/dark corners guarantees we never paint a flat black corner blob into dark artwork.
-        br_luma = float(ImageStat.Stat(baked_rgba.convert("L").crop((max(0, w - 320), max(0, h - 150), w - 30, h - 30))).mean[0])
-        if br_luma > 165.0:
-            pill_shade = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-            pdraw = ImageDraw.Draw(pill_shade)
-            alpha_val = min(55, max(24, int((br_luma - 165.0) * 0.65)))
-            pdraw.ellipse([w - 420, h - 200, w - 28, h - 28], fill=(6, 9, 14, alpha_val))
-            pill_shade = pill_shade.filter(ImageFilter.GaussianBlur(36))
-            # Preserve the outer 28px #F4F1EA collector poster border untouched
-            border_clear = ImageDraw.Draw(pill_shade)
-            border_clear.rectangle([0, 0, w - 1, 27], fill=(0, 0, 0, 0))
-            border_clear.rectangle([0, h - 28, w - 1, h - 1], fill=(0, 0, 0, 0))
-            border_clear.rectangle([0, 0, 27, h - 1], fill=(0, 0, 0, 0))
-            border_clear.rectangle([w - 28, 0, w - 1, h - 1], fill=(0, 0, 0, 0))
-            baked_comp = Image.alpha_composite(baked_rgba, pill_shade)
-        else:
-            baked_comp = baked_rgba
-        return baked_comp.convert("RGB").filter(ImageFilter.UnsharpMask(radius=1.1, percent=105, threshold=2))
-
-    # 2. Collector Movie Poster Fallback (Option B Full-Atmosphere Frame + Ivory Cinema Serif Lockup)
-    # Used only if Gemini Image Generation temporarily hits rate limits (429); queues episode for AI Poster regen.
-    metadata["is_collector_poster"] = False
-    try:
-        import json as _json
-        regen_q = os.path.join(BASE_DIR, "upload_queue", "pending_poster_regen.json")
-        os.makedirs(os.path.dirname(regen_q), exist_ok=True)
-        q_items = _json.load(open(regen_q)) if os.path.exists(regen_q) else []
-        entry = {
-            "game_title": game_title,
-            "part_num": part_num,
-            "subtitle": subtitle,
-            "creation_date": creation_date,
-            "is_movie": is_movie,
-        }
-        if entry not in q_items:
-            q_items.append(entry)
-            with open(regen_q, "w") as _qf:
-                _json.dump(q_items, _qf, indent=2)
-    except Exception:
-        pass
-
-    # Stylize fallback frame with deep HUD-free zoom + painterly ink-and-charcoal graphic-novel edge wash
-    # so raw interaction prompts (e.g., CLOSE DOOR / RELOAD) never appear even during temporary 429 limits.
     w, h = graded.size
-    zx, zy = int(w * 0.14), int(h * 0.14)
-    stylized_bg = graded.crop((zx, zy, w - zx, h - zy)).resize((w, h), Image.Resampling.LANCZOS)
-    stylized_bg = stylized_bg.filter(ImageFilter.ModeFilter(size=5))
-    edges_l = stylized_bg.convert("L").filter(ImageFilter.FIND_EDGES).filter(ImageFilter.GaussianBlur(0.8))
-    edges_inv = ImageOps.autocontrast(edges_l, cutoff=4)
-    ink_mask = edges_inv.point(lambda p: min(210, int(p * 1.45)))
-    ink_layer = Image.new("RGBA", (w, h), (8, 10, 14, 255))
-    ink_layer.putalpha(ink_mask)
-    canvas = Image.alpha_composite(stylized_bg.convert("RGBA"), ink_layer)
+    canvas = graded.convert("RGBA")
 
-    # Rich dark sumi-ink atmospheric wash over the top negative space and bottom-right duration safe zone
-    ink_wash = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    idraw = ImageDraw.Draw(ink_wash)
-    idraw.ellipse([-180, -160, 1340, 360], fill=(6, 8, 14, 225))
-    idraw.ellipse([w - 420, h - 200, w + 140, h + 120], fill=(4, 7, 12, 205))
-    ink_wash = ink_wash.filter(ImageFilter.GaussianBlur(48))
-    canvas = Image.alpha_composite(canvas, ink_wash)
+    # Soft feathered top-left atmospheric scrim behind typography (no flat box, no bottom-right blob)
+    scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    sdraw = ImageDraw.Draw(scrim)
+    sdraw.ellipse([-120, -100, 1280, 310], fill=(6, 8, 14, 185))
+    scrim = scrim.filter(ImageFilter.GaussianBlur(48))
+    canvas = Image.alpha_composite(canvas, scrim)
 
-    # Crisp off-white fine-art collector-poster paper border (18px outer frame + subtle charcoal inner hairline)
-    bdraw = ImageDraw.Draw(canvas)
-    border_w = 18
-    paper_col = (242, 237, 226, 255)
-    bdraw.rectangle([0, 0, w - 1, border_w], fill=paper_col)
-    bdraw.rectangle([0, h - border_w, w - 1, h - 1], fill=paper_col)
-    bdraw.rectangle([0, 0, border_w, h - 1], fill=paper_col)
-    bdraw.rectangle([w - border_w, 0, w - 1, h - 1], fill=paper_col)
-    bdraw.rectangle([border_w, border_w, w - 1 - border_w, h - 1 - border_w], outline=(24, 22, 20, 220), width=2)
+    # Subtle duration-pill scrim ONLY when bottom-right corner is bright (> 165)
+    br_luma = float(ImageStat.Stat(canvas.convert("L").crop((max(0, w - 320), max(0, h - 150), w - 30, h - 30))).mean[0])
+    if br_luma > 165.0:
+        br_shade = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        br_draw = ImageDraw.Draw(br_shade)
+        alpha_val = min(55, max(24, int((br_luma - 165.0) * 0.65)))
+        br_draw.ellipse([w - 420, h - 200, w - 28, h - 28], fill=(6, 9, 14, alpha_val))
+        br_shade = br_shade.filter(ImageFilter.GaussianBlur(36))
+        canvas = Image.alpha_composite(canvas, br_shade)
 
-    # Refined 10% Ivory Cinema-Poster Serif Typography Lockup in Upper-Left Dark Negative Space
+    # Apply border BEFORE typography so 26px #F4F1EA gallery frame has zero inner black outline
+    canvas_rgb = canvas.convert("RGB")
+    if variant == "B":
+        # Borderless full-bleed cinematic Variant B
+        c_punch = ImageEnhance.Contrast(canvas_rgb).enhance(1.06)
+        canvas = ImageEnhance.Color(c_punch).enhance(1.05).convert("RGBA")
+    else:
+        inner_w, inner_h = 1920 - 52, 1080 - 52
+        interior = canvas_rgb.resize((inner_w, inner_h), Image.Resampling.LANCZOS)
+        framed = Image.new("RGB", (1920, 1080), (244, 241, 234))
+        framed.paste(interior, (26, 26))
+        canvas = framed.convert("RGBA")
+
+    # Uniform #F4F1EA upper-left 2-line Collector Poster Cinzel typography
     g_low_fb = game_title.lower()
     if "dmz" in g_low_fb:
         display_game = "CALL OF DUTY: MODERN WARFARE 4 DMZ"
@@ -3035,7 +3060,7 @@ def compose_studio_thumbnail(raw_keyframe_path, metadata, variant="A"):
     else:
         display_game = game_title.upper()
 
-    hero_text = distill_hero_3d_title(subtitle, game_title)
+    hero_text = format_collector_poster_subtitle(subtitle, game_title)
     c_date = (creation_date or "").strip().strip("()")
     p_int = _safe_part_int(part_num, 1)
     is_amb_fb = bool(metadata.get("is_ambiance") or "ambien" in subtitle.lower() or "ambian" in subtitle.lower())
@@ -3052,19 +3077,260 @@ def compose_studio_thumbnail(raw_keyframe_path, metadata, variant="A"):
 
     serif_path = CINZEL_FONT if os.path.exists(CINZEL_FONT) else BEBAS_FONT
     title_font = ImageFont.truetype(serif_path, 54)
-    sub_font = ImageFont.truetype(serif_path, 28)
+    sub_font = ImageFont.truetype(serif_path, 30)
 
-    tx, ty = 58, 48
-    # Soft dark charcoal drop shadow for crisp legibility at 320x180
+    tx, ty = 60, 48
+    tdraw = ImageDraw.Draw(canvas)
     for dx, dy in [(-2, 2), (2, 2), (0, 3), (3, 3)]:
-        bdraw.text((tx + dx, ty + dy), display_game, font=title_font, fill=(4, 6, 10, 235))
-        bdraw.text((tx + dx, ty + 66 + dy), part_line, font=sub_font, fill=(4, 6, 10, 235))
+        tdraw.text((tx + dx, ty + dy), display_game, font=title_font, fill=(6, 8, 12, 235))
+        tdraw.text((tx + dx, ty + 66 + dy), part_line, font=sub_font, fill=(6, 8, 12, 235))
 
-    bdraw.text((tx, ty), display_game, font=title_font, fill=(246, 241, 230, 255))
-    bdraw.text((tx, ty + 66), part_line, font=sub_font, fill=(224, 214, 194, 255))
+    ivory = (244, 241, 234, 255)
+    tdraw.text((tx, ty), display_game, font=title_font, fill=ivory)
+    tdraw.text((tx, ty + 66), part_line, font=sub_font, fill=ivory)
 
-    final_rgb = canvas.convert("RGB").filter(ImageFilter.UnsharpMask(radius=1.1, percent=108, threshold=2))
-    return final_rgb
+    return canvas.convert("RGB").filter(ImageFilter.UnsharpMask(radius=1.1, percent=106, threshold=2))
+
+
+def compose_studio_thumbnail(raw_keyframe_path, metadata, variant="A"):
+    """
+    Main Studio v4.1 Engine (Local-First + Escalation-Only Gemini):
+    1. Reuses cached *_baked_master.jpg when already baked for the exact subtitle.
+    2. Local-First ($0.00): Evaluates real gameplay keyframes / clean art bank with
+       evaluate_local_keyframe_quality(), renders a full-bleed #F4F1EA Collector Poster,
+       and verifies zero-cost OCR/border/tri-scale integrity via thumbnail_critic.
+    3. Escalates to Gemini (generate_baked_master_with_gemini, 1 attempt max) ONLY when
+       no local candidate meets channel standards (or force_regen=True).
+    """
+    from thumbnail_critic import audit_thumbnail_integrity, critique_thumbnail
+
+    game_title = metadata.get("game_title", "Game").strip()
+    part_num = metadata.get("part_num", 1)
+    is_movie = metadata.get("is_compilation", False)
+    subtitle = metadata.get("dynamic_subtitle", "").strip()
+    creation_date = metadata.get("creation_date") or metadata.get("content_date") or metadata.get("day_str", "")
+
+    ep_chapters = _extract_chapters_from_metadata(metadata)
+    kf_paths = _select_subtitle_aligned_keyframes(
+        subtitle=subtitle,
+        chapters=ep_chapters,
+        keyframes=metadata.get("keyframes"),
+        fallback_path=raw_keyframe_path,
+        max_kfs=3,
+    )
+
+    art_bank_cand = resolve_art_bank_background(game_title, part_num, subtitle)
+    chosen_bg_path = raw_keyframe_path
+    is_clean_art_bank = False
+    if art_bank_cand and os.path.exists(art_bank_cand) and (variant == "A" or not raw_keyframe_path):
+        chosen_bg_path = art_bank_cand
+        is_clean_art_bank = True
+
+    crop_box = metadata.get("secondary_crop_box") if variant == "B" else metadata.get("primary_crop_box")
+
+    def _polish_baked_master(master_path):
+        baked_src = Image.open(master_path).convert("RGB")
+        if baked_src.size != (1920, 1080):
+            baked_src = baked_src.resize((1920, 1080), Image.Resampling.LANCZOS)
+        if variant == "B":
+            bw_s, bh_s = baked_src.size
+            if bw_s >= 1280 and bh_s >= 720:
+                baked_src = baked_src.crop((32, 32, bw_s - 32, bh_s - 32)).resize((1920, 1080), Image.Resampling.LANCZOS)
+            c_boost, s_boost = 1.10, 1.10
+        else:
+            c_boost, s_boost = 1.04, 1.05
+        baked_rgba = ImageEnhance.Contrast(baked_src).enhance(c_boost)
+        baked_rgba = ImageEnhance.Color(baked_rgba).enhance(s_boost).convert("RGBA")
+        bw_i, bh_i = baked_rgba.size
+        br_luma = float(ImageStat.Stat(baked_rgba.convert("L").crop((max(0, bw_i - 320), max(0, bh_i - 150), bw_i - 30, bh_i - 30))).mean[0])
+        if br_luma > 165.0:
+            pill_shade = Image.new("RGBA", (bw_i, bh_i), (0, 0, 0, 0))
+            pdraw = ImageDraw.Draw(pill_shade)
+            alpha_val = min(55, max(24, int((br_luma - 165.0) * 0.65)))
+            pdraw.ellipse([bw_i - 420, bh_i - 200, bw_i - 28, bh_i - 28], fill=(6, 9, 14, alpha_val))
+            pill_shade = pill_shade.filter(ImageFilter.GaussianBlur(36))
+            border_clear = ImageDraw.Draw(pill_shade)
+            border_clear.rectangle([0, 0, bw_i - 1, 27], fill=(0, 0, 0, 0))
+            border_clear.rectangle([0, bh_i - 28, bw_i - 1, bh_i - 1], fill=(0, 0, 0, 0))
+            border_clear.rectangle([0, 0, 27, bh_i - 1], fill=(0, 0, 0, 0))
+            border_clear.rectangle([bw_i - 28, 0, bw_i - 1, bh_i - 1], fill=(0, 0, 0, 0))
+            baked_comp = Image.alpha_composite(baked_rgba, pill_shade)
+        else:
+            baked_comp = baked_rgba
+        return baked_comp.convert("RGB").filter(ImageFilter.UnsharpMask(radius=1.1, percent=105, threshold=2))
+
+    # 0. Pre-resolve cached clean background reference for companion cards
+    raw = None
+    if chosen_bg_path and os.path.exists(chosen_bg_path):
+        try:
+            with Image.open(chosen_bg_path) as r_src:
+                raw = prepare_aspect_safe_16_9_canvas(r_src.convert("RGB"), is_clean_art_bank=is_clean_art_bank, crop_box=crop_box)
+        except OSError:
+            if raw_keyframe_path and os.path.exists(raw_keyframe_path) and raw_keyframe_path != chosen_bg_path:
+                try:
+                    with Image.open(raw_keyframe_path) as r_src2:
+                        raw = prepare_aspect_safe_16_9_canvas(r_src2.convert("RGB"), is_clean_art_bank=False, crop_box=crop_box)
+                except OSError:
+                    pass
+    if raw is not None:
+        metadata["_clean_graded_bg_16_9"] = apply_cinematic_studio_grade(
+            raw, intensity="ultra" if variant == "B" else "high"
+        )
+
+    # 1. Reuse existing cached baked master ($0.00)
+    force_regen = bool(metadata.get("force_regen"))
+    baked_master_path = None if force_regen else resolve_baked_master_thumbnail(game_title, part_num, subtitle, is_movie=is_movie)
+    if baked_master_path and os.path.exists(baked_master_path):
+        metadata["is_collector_poster"] = True
+        metadata["baked_master_path"] = baked_master_path
+        metadata["poster_source"] = "cached_baked_master"
+        if metadata.get("_clean_graded_bg_16_9") is None:
+            try:
+                with Image.open(baked_master_path) as bm_im:
+                    metadata["_clean_graded_bg_16_9"] = apply_cinematic_studio_grade(
+                        bm_im.convert("RGB").resize((1920, 1080), Image.Resampling.LANCZOS),
+                        intensity="ultra" if variant == "B" else "high",
+                    )
+            except Exception:
+                pass
+        return _polish_baked_master(baked_master_path)
+
+    # 2. Local-First Collector Poster ($0.00): test up to 3 local candidates before escalating to Gemini
+    local_rejection_reasons = []
+    if not force_regen and not metadata.get("_force_gemini_poster"):
+        ordered_cands = []
+        seen_cands = set()
+
+        def _push_cand(cp, is_ab):
+            if cp and isinstance(cp, str) and os.path.exists(cp):
+                ap = os.path.abspath(cp)
+                if ap not in seen_cands:
+                    seen_cands.add(ap)
+                    ordered_cands.append((cp, is_ab))
+
+        if variant == "A":
+            _push_cand(art_bank_cand, True)
+            _push_cand(raw_keyframe_path, False)
+            for kp in kf_paths:
+                _push_cand(kp, False)
+        else:
+            _push_cand(raw_keyframe_path, False)
+            for kp in kf_paths:
+                _push_cand(kp, False)
+            _push_cand(art_bank_cand, True)
+
+        for cand_path, cand_art_bank in ordered_cands[:3]:
+            q_res = evaluate_local_keyframe_quality(
+                cand_path,
+                scored_keyframes=metadata.get("keyframes"),
+                is_clean_art_bank=cand_art_bank,
+            )
+            if not q_res["meets_standard"]:
+                local_rejection_reasons.append(
+                    f"{os.path.basename(cand_path)}: {', '.join(q_res['reasons'])}"
+                )
+                continue
+
+            local_img = _render_local_collector_poster(
+                cand_path, metadata, variant=variant, is_clean_art_bank=cand_art_bank
+            )
+            tmp_jpg = None
+            try:
+                with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tf:
+                    tmp_jpg = tf.name
+                save_optimal_jpeg(local_img, tmp_jpg)
+                int_chk = audit_thumbnail_integrity(
+                    tmp_jpg,
+                    expected_game=game_title,
+                    expected_part=None if is_movie else part_num,
+                    expected_subtitle=subtitle,
+                    expected_date=creation_date,
+                    expected_chapters=ep_chapters,
+                    use_vision_llm=False,
+                )
+                issues_filtered = [
+                    iss for iss in (int_chk.get("issues") or [])
+                    if not (variant == "B" and "MISSING COLLECTOR POSTER BORDER" in str(iss))
+                ]
+                crit_res = critique_thumbnail(
+                    tmp_jpg,
+                    generate_preview=False,
+                    expected_game=game_title,
+                    expected_part=None if is_movie else part_num,
+                    expected_subtitle=subtitle,
+                    expected_date=creation_date,
+                    expected_chapters=ep_chapters,
+                )
+                leg = crit_res.get("legibility") or {}
+                tri_score = float(leg.get("tri_scale_score", 0))
+                mob_score = float(leg.get("mobile_legibility_score", 0))
+                safe_ok = bool(leg.get("safe_zone_clear", False))
+                score_ok = (tri_score >= 78.0) if variant == "A" else (tri_score >= 50.0 or mob_score >= 40.0)
+                if not issues_filtered and safe_ok and score_ok:
+                    metadata["is_collector_poster"] = True
+                    metadata["poster_source"] = "local_keyframe_collector"
+                    metadata.pop("baked_master_path", None)
+                    print(
+                        f"🎨 [LOCAL-FIRST POSTER] Rendered {variant} for '{game_title}' Part {part_num} "
+                        f"at $0.00 (tri={tri_score:.0f}, safe={safe_ok}, src={os.path.basename(cand_path)})"
+                    )
+                    return local_img
+                local_rejection_reasons.append(
+                    f"{os.path.basename(cand_path)} render check failed "
+                    f"(issues={issues_filtered}, tri={tri_score:.0f}, safe={safe_ok})"
+                )
+            finally:
+                if tmp_jpg and os.path.exists(tmp_jpg):
+                    try:
+                        os.remove(tmp_jpg)
+                    except Exception:
+                        pass
+
+        if local_rejection_reasons:
+            print(
+                f"🔍 [LOCAL-FIRST POSTER] Local keyframe did not meet channel standard for "
+                f"'{game_title}' Part {part_num} ({'; '.join(local_rejection_reasons[:2])}) "
+                f"— escalating to Gemini Collector Poster"
+            )
+
+    # 3. Quality-Based Escalation to Gemini (1 attempt max, only when local gate rejected or force_regen=True)
+    if (variant == "A" or force_regen) and not metadata.get("_skip_gemini_poster_gen"):
+        baked_master_path = generate_baked_master_with_gemini(
+            game_title,
+            part_num,
+            subtitle=subtitle,
+            creation_date=creation_date,
+            is_movie=is_movie,
+            force_regen=force_regen,
+            reference_image_path=raw_keyframe_path,
+            chapters=ep_chapters,
+            keyframe_paths=kf_paths,
+            keyframes=metadata.get("keyframes"),
+        )
+        if baked_master_path and os.path.exists(baked_master_path):
+            metadata["is_collector_poster"] = True
+            metadata["baked_master_path"] = baked_master_path
+            metadata["poster_source"] = "gemini_escalated_poster"
+            if metadata.get("_clean_graded_bg_16_9") is None:
+                try:
+                    with Image.open(baked_master_path) as bm_im2:
+                        metadata["_clean_graded_bg_16_9"] = apply_cinematic_studio_grade(
+                            bm_im2.convert("RGB").resize((1920, 1080), Image.Resampling.LANCZOS),
+                            intensity="ultra" if variant == "B" else "high",
+                        )
+                except Exception:
+                    pass
+            return _polish_baked_master(baked_master_path)
+
+    # 4. Graceful local Collector Poster fallback if Gemini is capped/skipped/unavailable
+    metadata["is_collector_poster"] = bool(chosen_bg_path and os.path.exists(chosen_bg_path))
+    metadata["poster_source"] = "local_keyframe_collector"
+    return _render_local_collector_poster(
+        chosen_bg_path or raw_keyframe_path,
+        metadata,
+        variant=variant,
+        is_clean_art_bank=is_clean_art_bank,
+    )
 
 
 # ==============================================================================

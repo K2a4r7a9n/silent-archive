@@ -745,7 +745,7 @@ def discover_best_short_moment(video_path, game_title, part_num, chapters=None):
     }
 
     from gemini_cost_guard import GeminiBudgetExceeded, guarded_rest_generate_content
-    models_to_try = ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview"]
+    models_to_try = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3-flash-preview"]
     for attempt_idx, model_name in enumerate(models_to_try):
         try:
             resp_data = guarded_rest_generate_content(
@@ -753,7 +753,7 @@ def discover_best_short_moment(video_path, game_title, part_num, chapters=None):
                 model_name,
                 payload,
                 task="shorts_combat_pick",
-                thinking_budget=256,
+                thinking_budget=0,
                 max_output_tokens=300,
                 timeout=40,
             )
@@ -978,14 +978,14 @@ def discover_dynamic_short_candidates(
     }
     from gemini_cost_guard import GeminiBudgetExceeded, guarded_rest_generate_content
     raw_moments = None
-    for idx_m, model_name in enumerate(("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview")):
+    for idx_m, model_name in enumerate(("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3-flash-preview")):
         try:
             resp_data = guarded_rest_generate_content(
                 api_key,
                 model_name,
                 payload,
                 task="shorts_dynamic_pick",
-                thinking_budget=384,
+                thinking_budget=0,
                 max_output_tokens=1024,
                 timeout=35,
             )

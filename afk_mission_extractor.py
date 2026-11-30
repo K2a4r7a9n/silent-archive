@@ -339,9 +339,9 @@ def extract_afk_mission_chapters(video_path, part_num, temp_dir=None, game_title
     raw_text = ""
     if client and extracted:
         from gemini_cost_guard import GeminiBudgetExceeded, guarded_generate_content
-        batch_size = 14
+        batch_size = 20
         all_batch_lines = []
-        models = ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview"]
+        models = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3-flash-preview"]
         budget_halted = False
         for b_start in range(0, len(extracted), batch_size):
             if budget_halted:
@@ -382,15 +382,15 @@ def extract_afk_mission_chapters(video_path, part_num, temp_dir=None, game_title
             for model_name in models:
                 if budget_halted:
                     break
-                for attempt in range(1, 3):
+                for attempt in range(1, 2):
                     try:
-                        print(f"Trying Gemini model: {model_name} for {game_title} batch {b_start//batch_size + 1} (attempt {attempt}/2)...")
+                        print(f"Trying Gemini model: {model_name} for {game_title} batch {b_start//batch_size + 1} (attempt {attempt}/1)...")
                         resp = guarded_generate_content(
                             client,
                             model=model_name,
                             contents=contents,
                             task="chapters",
-                            thinking_budget=256,
+                            thinking_budget=0,
                             max_output_tokens=2048,
                         )
                         txt_r = (resp.text or "").strip()
