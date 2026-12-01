@@ -1,6 +1,6 @@
 # The Silent Game Archive — Antigravity Workspace Directives
 
-You are operating in **The Silent Game Archive** repository: an automated 4K 60FPS / Native Mobile 120FPS gameplay archive, 5-hour Ambience soundscape, Peak Discovery Supercut, and dual-slot daily vertical Shorts production system.
+You are operating in **The Silent Game Archive** repository: an automated 4K 60FPS / Native Mobile 120FPS gameplay archive, 5-hour Ambience soundscape, curated Peak Discovery Supercut, and dual-slot (`2/day`) vertical Shorts production system.
 
 All code, metadata, and agent workflows MUST adhere unconditionally to [CHANNEL_PIPELINE_STANDARDS.md](CHANNEL_PIPELINE_STANDARDS.md).
 
@@ -16,14 +16,13 @@ All code, metadata, and agent workflows MUST adhere unconditionally to [CHANNEL_
 - **AFK Journey Exclusivity & Recording Date**:
   - Classify `ScreenRecording_...` strictly as `AFK Journey` (`Native Mobile 120FPS No Commentary`).
   - Always preserve authentic local recording date (`Day 8`, `OCT 4`, `NOV 21`); never substitute YouTube publish date.
-- **Master Collector Poster Standard (`1920x1080`, `< 2.0 MB`, Cross-Game Isolated)**:
-  - Single ~30px `#F4F1EA` outer border, 100% painted edge-to-edge corners (0 black corner blobs), uniform `#F4F1EA` upper-left 2-line baked typography with concise 3–5 word Line-2 focal subtitle (`format_collector_poster_subtitle()`). Zero flat PIL boxes, zero Arial/Helvetica.
-  - **Rule A (`0% Forced Women`)**: No fabricated female characters on male/creature/object-only games or missions (`PlinkIdle`, `Click The Button`, `Shred Dead`, `Little Nightmares II`, `Spider-Man 2 Full Movie`).
-  - **Rule B (Combinatorial Diversity)**: Integrate authentic female characters (`AFK Journey`, `The Witcher 3`, `Cyberpunk 2077`, `Marvel Rivals`, `Grand Theft Auto VI`) into that episode's real scene across `build_baked_master_prompt()`'s `8 × 9 × 10` character/pose/outfit pools.
-  - Always auto-retry via `audit_thumbnail_integrity()` + `force_regen=True` / Variant B promotion (`video_folder_watcher.py`) and export companion 1:1, 16:9, and 9:16 cards (`thumbnail_studio.py`).
-- **3/Day Shorts Velocity, Priority Preemption & Pacing Caps**:
-  - Shorts: Strictly `30–40s` (`45s` hard ceiling), 1080x1920 full-bleed, EBU R128 linear mastered, **3/day Shorts cadence** (`17:00`, `20:30`, `23:30 UTC`) with automatic priority preemption (`rebalance_shorts_schedule()` bumps Tier-3 backlog back so Tier-1 GTA VI & Tier-2 winner series land in earliest open slots), playlist URL (`list=PL...`), pinned conversion comment, zero long-form timestamps.
-  - Long-form pacing cap: `7/day` across the 3-token `QuotaLedger` pool (`4/day` non-priority cap when GTA VI priority uploads wait).
+- **Master Collector Poster Standard (`1920x1080`, `< 2.0 MB`, Local-First + Cross-Game Isolated)**:
+  - Single ~26–30px `#F4F1EA` outer border, 100% painted edge-to-edge corners (`0` black corner blobs, `0` inner double borders), uniform `#F4F1EA` upper-left 2-line Cinzel typography with concise 3–5 word Line-2 focal subtitle (`format_collector_poster_subtitle()`). Zero flat PIL boxes, zero Arial/Helvetica.
+  - **Local-First (`$0.00`) Policy**: Always evaluate & render crisp local gameplay keyframes first (`evaluate_local_keyframe_quality()` + `_render_local_collector_poster()` + `audit_thumbnail_integrity(..., use_vision_llm=False)`). Escalate to Gemini (`gemini-3.1-flash-image`, 1 attempt max) ONLY when local candidates fail quality standards.
+  - **Rule A (`0% Forced Women`) & Rule B (Combinatorial Diversity)**: Never inject fabricated female characters into non-female games/missions; integrate authentic female characters into real scenes across `build_baked_master_prompt()`'s `8 × 9 × 10` pools, and export companion 1:1, 16:9, and 9:16 cards (`thumbnail_studio.py`).
+- **2/Day Shorts Velocity, Long-Form Cadence & Pacing Caps**:
+  - Shorts: Strictly `30–40s` (`45s` hard ceiling), 1080x1920 full-bleed, EBU R128 linear mastered, **2/day Shorts cadence** (`17:00` and `23:30 UTC`) with automatic priority preemption (`rebalance_shorts_schedule()` bumps Tier-3 backlog back so Tier-1 GTA VI & Tier-2 winner series land in earliest open slots), playlist URL (`list=PL...`), pinned conversion comment, zero long-form timestamps.
+  - Long-form pacing: **max 2 long-form/day** (`1` per series/day, curated gap-filler Supercuts only) within `7/day` safety cap across the 3-token `QuotaLedger` pool.
   - Never delete footage in `processed/` or `Unprocessed videos/` prior to **7 days post-release**.
 
 ---

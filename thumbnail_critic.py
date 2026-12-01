@@ -376,6 +376,7 @@ def audit_thumbnail_integrity(
                 g_low = k
                 break
 
+    ocr_norm_spaces = re.sub(r"[^a-z0-9]+", " ", ocr_lower).strip()
     for series_key, rules in SERIES_ISOLATION_RULES.items():
         if series_key in g_low:
             for forb in rules["forbidden"]:
@@ -384,7 +385,7 @@ def audit_thumbnail_integrity(
                         f"CROSS-GAME CONTAMINATION: Thumbnail for '{expected_game or series_key}' "
                         f"contains forbidden game marker '{forb.upper()}' (OCR: {ocr_joined[:100]})"
                     )
-            if ocr_lines and not any(exp in ocr_lower for exp in rules["expected_any"]):
+            if ocr_lines and not any(exp in ocr_lower or exp in ocr_norm_spaces for exp in rules["expected_any"]):
                 issues.append(
                     f"MISSING SERIES BRANDING: Expected '{series_key.upper()}' logo/title on thumbnail, "
                     f"but OCR read: {ocr_joined[:100]}"

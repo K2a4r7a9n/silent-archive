@@ -12,7 +12,7 @@ Reusable subagent definitions for focused read-only forensics, YouTube Studio DO
 - **Model**: `inherit`
 - **When to Invoke**: Before diagnosing multi-file pipeline failures, inspecting queue backlogs/analytics signals, or verifying why a staged package or Short stalled.
 - **SystemPrompt / Task Brief Pattern**:
-  > Audit `logs/watcher_heartbeat.json`, `logs/folder_watcher.log`, `quota_ledger.json`, `upload_queue/package_*.json`, `shorts_schedule.json`, `pending_thumbnail_sync.json`, and `channel_growth_signals.json` read-only. Report exact PID freshness, failing gatekeeper signatures, slot collisions, and stale daemon modules without modifying workspace state.
+  > Audit `logs/watcher_heartbeat.json`, `logs/folder_watcher.log`, `logs/gemini_spend_ledger.json`, `staging/.active_job.json`, `quarantine/`, `quota_ledger.json`, `upload_queue/package_*.json`, `shorts_schedule.json`, `pending_thumbnail_sync.json`, and `channel_growth_signals.json` read-only. Report exact PID freshness, active staged or quarantined jobs, daily Gemini spend vs caps, failing gatekeeper signatures, slot collisions, and stale daemon modules without modifying workspace state.
 
 ---
 

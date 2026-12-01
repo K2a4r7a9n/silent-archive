@@ -2791,6 +2791,37 @@ def render_studio_subtitle_stack(subtitle, game_title, max_width=860, align="rig
 # 3. MASTER 16:9 STUDIO COMPOSITOR (v3.5)
 # ==============================================================================
 
+def _strip_black_letterbox_pillarbox(img_rgb: Image.Image, luma_thresh: float = 12.0) -> Image.Image:
+    """Strips pure-black pillarbox/letterbox capture padding while preserving genuine dark scenes."""
+    w, h = img_rgb.size
+    if w < 64 or h < 64:
+        return img_rgb
+    arr = np.asarray(img_rgb.convert("L"), dtype=np.float32)
+    col_active = np.where((np.percentile(arr, 95, axis=0) >= 18.0) | (arr.mean(axis=0) >= luma_thresh))[0]
+    row_active = np.where((np.percentile(arr, 95, axis=1) >= 18.0) | (arr.mean(axis=1) >= luma_thresh))[0]
+    if col_active.size == 0 or row_active.size == 0:
+        return img_rgb
+
+    x0, x1 = int(col_active[0]), int(col_active[-1]) + 1
+    y0, y1 = int(row_active[0]), int(row_active[-1]) + 1
+    if (x1 - x0) < int(w * 0.45) or (y1 - y0) < int(h * 0.45):
+        return img_rgb
+
+    # 4px inward trim only on sides where a >= 12px black bar was removed (eliminates anti-aliased fringe)
+    if x0 >= 12:
+        x0 = min(x1 - 32, x0 + 4)
+    if (w - x1) >= 12:
+        x1 = max(x0 + 32, x1 - 4)
+    if y0 >= 12:
+        y0 = min(y1 - 32, y0 + 4)
+    if (h - y1) >= 12:
+        y1 = max(y0 + 32, y1 - 4)
+
+    if x0 == 0 and y0 == 0 and x1 == w and y1 == h:
+        return img_rgb
+    return img_rgb.crop((x0, y0, x1, y1))
+
+
 def prepare_aspect_safe_16_9_canvas(raw_img, is_clean_art_bank=False, crop_box=None):
     """
     Guarantees a 1920x1080 widescreen background with zero aspect stretching and zero peripheral HUD clutter:
@@ -2803,6 +2834,8 @@ def prepare_aspect_safe_16_9_canvas(raw_img, is_clean_art_bank=False, crop_box=N
        a 13.5% Cinema Safe-Frame HUD-Stripping Zoom to completely remove peripheral health bars,
        minimaps, right-side quest tracker text, and bottom consumables.
     """
+    if not is_clean_art_bank:
+        raw_img = _strip_black_letterbox_pillarbox(raw_img)
     w, h = raw_img.size
     if h > int(w * 0.85):
         # Portrait / Mobile Keyframe -> Cinema-Scope 16:9 Stage (Zero Horizontal Distortion)
@@ -2867,12 +2900,22 @@ def prepare_aspect_safe_16_9_canvas(raw_img, is_clean_art_bank=False, crop_box=N
             except Exception:
                 pass
 
-        # Raw 16:9 PC/Console Gameplay Keyframe -> 13.5% Cinema Safe-Frame HUD-Stripping Zoom
-        margin_x = int(w * 0.135)
-        margin_y = int(h * 0.135)
-        cropped = raw_img.crop((margin_x, margin_y, w - margin_x, h - margin_y))
+        # Raw 16:9 PC/Console Gameplay Keyframe -> 13.5% Cinema Safe-Frame HUD-Stripping Zoom (16:9 center-crop if ultrawide)
+        src_for_zoom = raw_img
+        if (w / float(max(1, h))) > 1.9:
+            target_w = int(round(h * (16.0 / 9.0)))
+            cx_left = max(0, (w - target_w) // 2)
+            src_for_zoom = raw_img.crop((cx_left, 0, min(w, cx_left + target_w), h))
+        zw, zh = src_for_zoom.size
+        margin_x = int(zw * 0.135)
+        margin_y = int(zh * 0.135)
+        cropped = src_for_zoom.crop((margin_x, margin_y, zw - margin_x, zh - margin_y))
         return cropped.resize((1920, 1080), Image.Resampling.LANCZOS)
 
+    if (w / float(max(1, h))) > 1.9:
+        target_w = int(round(h * (16.0 / 9.0)))
+        cx_left = max(0, (w - target_w) // 2)
+        raw_img = raw_img.crop((cx_left, 0, min(w, cx_left + target_w), h))
     return raw_img.resize((1920, 1080), Image.Resampling.LANCZOS)
 
 
@@ -2891,6 +2934,8 @@ def evaluate_local_keyframe_quality(image_path, scored_keyframes=None, is_clean_
     try:
         with Image.open(image_path) as im_raw:
             im_rgb = im_raw.convert("RGB")
+            if not is_clean_art_bank:
+                im_rgb = _strip_black_letterbox_pillarbox(im_rgb)
             w, h = im_rgb.size
             metrics["width"] = w
             metrics["height"] = h
@@ -2998,9 +3043,16 @@ def _render_local_collector_poster(raw_keyframe_path, metadata, variant="A", is_
         try:
             with Image.open(raw_keyframe_path) as src_im:
                 raw_src = src_im.convert("RGB")
+                if not is_clean_art_bank:
+                    raw_src = _strip_black_letterbox_pillarbox(raw_src)
                 sw, sh = raw_src.size
                 if not is_clean_art_bank and crop_box is None and sw > int(sh * 0.85):
-                    # Subtle 3% outer trim strips thin HUD edge ticks without destroying composition
+                    # Center-crop to 16:9 if still ultrawide, then subtle 3% outer trim strips thin HUD edge ticks
+                    if (sw / float(max(1, sh))) > 1.9:
+                        target_sw = int(round(sh * (16.0 / 9.0)))
+                        cx_l = max(0, (sw - target_sw) // 2)
+                        raw_src = raw_src.crop((cx_l, 0, min(sw, cx_l + target_sw), sh))
+                        sw, sh = raw_src.size
                     tx = max(1, int(sw * 0.03))
                     ty = max(1, int(sh * 0.03))
                     trimmed = raw_src.crop((tx, ty, sw - tx, sh - ty))

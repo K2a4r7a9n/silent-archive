@@ -244,6 +244,49 @@ def _get_daemon_health() -> dict:
             except Exception:
                 pass
 
+    staging_dir = os.path.join(BASE_DIR, "staging")
+    staging_job_p = os.path.join(staging_dir, ".active_job.json")
+    active_staging_job = None
+    if os.path.exists(staging_job_p):
+        try:
+            active_staging_job = json.load(open(staging_job_p, "r", encoding="utf-8"))
+        except Exception:
+            pass
+    staged_media_files = (
+        [f for f in sorted(os.listdir(staging_dir)) if not f.startswith(".") and os.path.isfile(os.path.join(staging_dir, f))]
+        if os.path.isdir(staging_dir)
+        else []
+    )
+
+    quarantine_summary = {}
+    quarantine_root = os.path.join(BASE_DIR, "quarantine")
+    if os.path.isdir(quarantine_root):
+        for sub_q in ("needs_game_id", "failed_processing", "short_clips", "duplicates"):
+            sqp = os.path.join(quarantine_root, sub_q)
+            if os.path.isdir(sqp):
+                quarantine_summary[sub_q] = len([f for f in os.listdir(sqp) if not f.startswith(".")])
+
+    gemini_spend_today = {}
+    try:
+        from gemini_cost_guard import DEFAULT_LEDGER_PATH, load_budget_limits
+        limits = load_budget_limits()
+        day_key = datetime.now().strftime("%Y-%m-%d")
+        today_b = {}
+        if os.path.exists(DEFAULT_LEDGER_PATH):
+            ldg = json.load(open(DEFAULT_LEDGER_PATH, "r", encoding="utf-8")) or {}
+            today_b = (ldg.get("daily") or {}).get(day_key) or {}
+        gemini_spend_today = {
+            "date": day_key,
+            "estimated_usd": float(today_b.get("estimated_usd", 0.0)),
+            "daily_budget_usd": limits.get("daily_budget_usd"),
+            "per_episode_budget_usd": limits.get("per_episode_budget_usd"),
+            "calls": int(today_b.get("calls", 0)),
+            "images": int(today_b.get("images", 0)),
+            "daily_image_cap": limits.get("daily_image_cap"),
+        }
+    except Exception:
+        pass
+
     return {
         "daemon_pid": pid,
         "daemon_started_at": daemon_start_iso,
@@ -251,6 +294,9 @@ def _get_daemon_health() -> dict:
         "heartbeat": heartbeat,
         "pending_thumbnail_sync_count": pending_thumbs,
         "queued_packages": ready_packages,
+        "staging": {"active_job": active_staging_job, "leftover_files": staged_media_files},
+        "quarantine_counts": quarantine_summary,
+        "gemini_spend_today": gemini_spend_today,
     }
 
 

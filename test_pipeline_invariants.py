@@ -431,6 +431,36 @@ def run_all_invariant_checks() -> int:
             )
             if not chk_local.get("passed"):
                 fail(f"Local-First Collector Poster failed integrity audit: {chk_local}")
+
+            # 4) 3440x1440 OBS capture with 440px pure-black pillarbox bars around 16:9 gameplay
+            pillar_kf = os.path.join(td_lp, "pillarbox_3440x1440.jpg")
+            im_pillar = Image.new("RGB", (3440, 1440), (0, 0, 0))
+            pdrw = ImageDraw.Draw(im_pillar)
+            pdrw.rectangle([440, 0, 3000, 1440], fill=(38, 64, 96))
+            for px in range(460, 2980, 96):
+                pdrw.line([(px, 160), (px + 180, 1400)], fill=(215, 165, 90), width=8)
+            pdrw.ellipse([1720, 320, 2600, 1180], fill=(220, 110, 68), outline=(244, 241, 234), width=10)
+            im_pillar.save(pillar_kf, "JPEG", quality=92)
+            pillar_meta = {
+                "game_title": "Grand Theft Auto VI",
+                "part_num": 998,
+                "dynamic_subtitle": "Vice Beach Patrol",
+                "keyframes": [{"file_path": pillar_kf, "aesthetic_score": 88}],
+            }
+            rendered_pillar = thumbnail_studio.compose_studio_thumbnail(pillar_kf, pillar_meta, variant="A")
+            if pillar_meta.get("poster_source") != "local_keyframe_collector":
+                fail(f"Expected local_keyframe_collector on pillarboxed 3440x1440 frame, got {pillar_meta.get('poster_source')}")
+            out_pillar_jpg = os.path.join(td_lp, "local_poster_998.jpg")
+            thumbnail_studio.save_optimal_jpeg(rendered_pillar, out_pillar_jpg)
+            chk_pillar = audit_thumbnail_integrity(
+                out_pillar_jpg,
+                expected_game="Grand Theft Auto VI",
+                expected_part=998,
+                expected_subtitle="Vice Beach Patrol",
+                use_vision_llm=False,
+            )
+            if not chk_pillar.get("passed"):
+                fail(f"Pillarbox-stripped Local-First Collector Poster failed integrity audit: {chk_pillar}")
         finally:
             thumbnail_studio.generate_baked_master_with_gemini = orig_gemini_gen
 
