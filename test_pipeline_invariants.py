@@ -1554,6 +1554,60 @@ def run_all_invariant_checks() -> int:
         else:
             os.environ["ENABLE_X_AUTO_POST"] = orig_x_env
 
+    # Local Gemma 4 Router & Zero-Regression Gemini Budget Guard Verification
+    import local_llm_router as llr_mod
+    from gemini_cost_guard import GeminiBudgetExceeded, guarded_generate_content
+    if (
+        not llr_mod.is_local_first_task("social_hook")
+        or llr_mod.is_local_first_task("thumbnail_image")
+        or not llr_mod.is_budget_fallback_task("chapters")
+    ):
+        fail("local_llm_router task routing classification mismatch!")
+
+    orig_lg_env = os.environ.get("ENABLE_LOCAL_GEMMA4")
+    try:
+        os.environ["ENABLE_LOCAL_GEMMA4"] = "0"
+        if llr_mod.is_local_gemma4_enabled():
+            fail("is_local_gemma4_enabled() returned True when ENABLE_LOCAL_GEMMA4=0!")
+    finally:
+        if orig_lg_env is None:
+            os.environ.pop("ENABLE_LOCAL_GEMMA4", None)
+        else:
+            os.environ["ENABLE_LOCAL_GEMMA4"] = orig_lg_env
+
+    with tempfile.TemporaryDirectory(prefix="sa_local_llm_") as td_ll:
+        ll_ledger = os.path.join(td_ll, "local_llm_usage.json")
+        llr_mod.record_local_llm_usage("gemma4:e4b", task="social_hook", latency_sec=0.42, has_images=False, ledger_path=ll_ledger)
+        ll_sum = llr_mod.get_local_llm_daily_summary(ledger_path=ll_ledger)
+        if ll_sum.get("calls") != 1 or ll_sum.get("estimated_usd") != 0.0:
+            fail(f"Local LLM usage ledger summary mismatch: {ll_sum}")
+
+        cap_ledger_p = os.path.join(td_ll, "cap_ledger.json")
+        orig_img_cap = os.environ.get("GEMINI_DAILY_IMAGE_CAP")
+        try:
+            from gemini_cost_guard import record_usage as _rec_u
+            os.environ["GEMINI_DAILY_IMAGE_CAP"] = "1"
+            _rec_u("gemini-3.1-flash-image", task="unit_test_img", is_image=True, image_count=1, ledger_path=cap_ledger_p)
+            raised_budget = False
+            try:
+                guarded_generate_content(
+                    client=None,
+                    model="gemini-3.1-flash-image",
+                    contents=["poster"],
+                    task="thumbnail_image",
+                    is_image=True,
+                    ledger_path=cap_ledger_p,
+                )
+            except GeminiBudgetExceeded:
+                raised_budget = True
+            if not raised_budget:
+                fail("guarded_generate_content did not enforce GeminiBudgetExceeded on image/custom-ledger call!")
+        finally:
+            if orig_img_cap is None:
+                os.environ.pop("GEMINI_DAILY_IMAGE_CAP", None)
+            else:
+                os.environ["GEMINI_DAILY_IMAGE_CAP"] = orig_img_cap
+
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Format E2E Fixtures, Per-Episode Budget Cap & Canary Mode")
 
     print("\n" + "=" * 68)

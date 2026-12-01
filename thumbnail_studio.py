@@ -1495,7 +1495,8 @@ def generate_baked_master_with_gemini(
                             expected_date=creation_date,
                             expected_chapters=chapters,
                             art_director_brief=keyframe_notes,
-                            use_vision_llm=False
+                            use_vision_llm=False,
+                            use_local_vision_qa=True
                         )
                         if review.get("passed", True):
                             print(f"✅ [THUMBNAIL REVIEWER] Passed OCR + Multimodal Vision audit on attempt {attempt}: {out_path}")
@@ -3250,6 +3251,7 @@ def generate_distinct_variant_b_poster(
                         expected_date=creation_date,
                         expected_chapters=chapters,
                         use_vision_llm=False,
+                        use_local_vision_qa=True,
                     )
                     if chk.get("passed", True):
                         with open(f"{out_path_b}.meta.json", "w") as mf_out:

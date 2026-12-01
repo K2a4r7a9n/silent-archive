@@ -555,8 +555,45 @@ def guarded_generate_content(
     if str(task or "").strip() in NO_THINKING_TASKS and _read_env_setting("GEMINI_ALLOW_THINKING", "0") != "1":
         thinking_budget = 0
 
+    # Local-First $0.00 routing on lightweight high-volume tasks (never when image or custom unit-test ledger_path is passed)
+    if (not eff_is_image) and (ledger_path is None):
+        try:
+            from local_llm_router import generate_local_gemma4, is_local_first_task
+            if is_local_first_task(task):
+                local_resp = generate_local_gemma4(
+                    contents=contents,
+                    task=task,
+                    max_output_tokens=max_output_tokens,
+                )
+                if local_resp and local_resp.text:
+                    logger.info(
+                        f"⚡ [LOCAL GEMMA 4] Routed {task} locally via {local_resp.model} "
+                        f"($0.00, {local_resp.latency_sec:.2f}s)"
+                    )
+                    return local_resp
+        except Exception:
+            pass
+
     allowed, reason = check_budget_available(task=task, is_image=eff_is_image, ledger_path=ledger_path)
     if not allowed:
+        if (not eff_is_image) and (ledger_path is None):
+            try:
+                from local_llm_router import generate_local_gemma4, is_budget_fallback_task
+                if is_budget_fallback_task(task):
+                    fb_resp = generate_local_gemma4(
+                        contents=contents,
+                        task=task,
+                        max_output_tokens=max_output_tokens,
+                        json_mode=True,
+                    )
+                    if fb_resp and fb_resp.text:
+                        logger.info(
+                            f"♻️ [LOCAL GEMMA 4 FALLBACK] Gemini budget cap reached for {task} — "
+                            f"served locally via {fb_resp.model} ($0.00, {fb_resp.latency_sec:.2f}s)"
+                        )
+                        return fb_resp
+            except Exception:
+                pass
         logger.warning(f"🛑 [GEMINI BUDGET] Blocked {task} call to {norm_model}: {reason}")
         raise GeminiBudgetExceeded(reason)
 

@@ -662,6 +662,20 @@ def write_daily_pipeline_digest(force: bool = False, base_dir: str = BASE_DIR) -
     except Exception:
         pass
 
+    local_llm_line = "- Today Local Gemma 4 (Ollama): unavailable"
+    try:
+        from local_llm_router import get_local_llm_daily_summary, is_local_gemma4_enabled
+        if not is_local_gemma4_enabled():
+            local_llm_line = "- Today Local Gemma 4 (Ollama): disabled (`ENABLE_LOCAL_GEMMA4=0`)"
+        else:
+            ll_sum = get_local_llm_daily_summary(today_str, ledger_path=os.path.join(logs_dir, "local_llm_usage.json"))
+            local_llm_line = (
+                f"- Today Local Gemma 4 (Ollama): `{int(ll_sum.get('calls', 0))}` calls (`$0.00`) "
+                f"| model=`{ll_sum.get('active_model', 'gemma4:e4b')}`"
+            )
+    except Exception:
+        pass
+
     md_lines = [
         f"# Silent Archive Daily Pipeline Digest ({today_str})",
         "",
@@ -670,6 +684,7 @@ def write_daily_pipeline_digest(force: bool = False, base_dir: str = BASE_DIR) -
         f"- Pending Watercolor Poster Regen: `{poster_regen_cnt}` | Pending YouTube Metadata Sync: `{meta_sync_cnt}`",
         f"- Shorts Queue Remaining: `{shorts_ready}`",
         f"- Today Gemini Spend: `${float(gem_today.get('estimated_usd', 0.0)):.4f}` | Images: `{int(gem_today.get('images', 0))}/5` | Calls: `{int(gem_today.get('calls', 0))}`",
+        local_llm_line,
         f"- X/Twitter Auto-Post: {x_status}",
         f"- Action-Needed Content ID Claims (`logs/copyright_claims_action_queue.json`): `{claims_cnt}`",
         f"- Quarantined Files (`quarantine/`): `{len(quarantine_files)}`",
