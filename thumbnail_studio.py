@@ -121,18 +121,18 @@ def _resolve_game_art_bank_dir(game_title):
     return os.path.join(ART_BANK_DIR, re.sub(r"[^a-z0-9]+", "_", g_low).strip("_"))
 
 
-def resolve_baked_master_thumbnail(game_title, part_num, subtitle="", is_movie=False):
+def resolve_baked_master_thumbnail(game_title, part_num, subtitle="", is_movie=False, variant="A"):
     """
     Checks thumbnails/art_bank/<game_slug>/ for a True Single-Shot Baked-In 3D Typography
-    Master Thumbnail (*_baked_master.jpg) where the game logo, PART X / CHAPTER X, and quest
-    subtitle are physically forged inside the 3D scene lighting, fire, mist, and materials
-    in a single pass (zero PIL text pasted on top).
+    Master Thumbnail (*_baked_master.jpg for A, *_baked_master_B.jpg for distinct B) where
+    the game logo, PART X / CHAPTER X, and quest subtitle are forged cleanly (zero PIL clutter).
     Strictly isolates Full Movie compilations (*_movie_baked_master.jpg) from episodic parts.
     """
     bank_sub = _resolve_game_art_bank_dir(game_title)
     if not os.path.exists(bank_sub):
         return None
 
+    want_var_b = (str(variant or "A").strip().upper() == "B")
     p_raw = str(part_num if part_num is not None else "1").lower()
     sub_raw = str(subtitle or "").lower()
     want_ambience = ("ambien" in p_raw or "ambian" in p_raw or "ambien" in sub_raw or "ambian" in sub_raw)
@@ -144,6 +144,9 @@ def resolve_baked_master_thumbnail(game_title, part_num, subtitle="", is_movie=F
             continue
         fl = f.lower()
         if "baked_master" not in fl:
+            continue
+        is_var_b_file = ("_baked_master_b." in fl or "_baked_master_b_" in fl)
+        if want_var_b != is_var_b_file:
             continue
         is_file_ambience = ("_ambien" in fl or "_ambian" in fl)
         is_file_movie = ("_movie_baked_master" in fl or "_full_movie_baked_master" in fl or "_pmovie_" in fl)
@@ -160,7 +163,8 @@ def resolve_baked_master_thumbnail(game_title, part_num, subtitle="", is_movie=F
         elif is_file_movie:
             continue
 
-        if f"_p{p_slug}_baked_master" in fl or f"_part_{p_slug}_baked_master" in fl:
+        suffix_tok = "_baked_master_b" if want_var_b else "_baked_master"
+        if f"_p{p_slug}{suffix_tok}" in fl or f"_part_{p_slug}{suffix_tok}" in fl:
             return os.path.join(bank_sub, f)
         m = re.search(r"(?:part|p)_?(\d+)(?=[^0-9]|$)", fl)
         if m:
@@ -3144,6 +3148,129 @@ def _render_local_collector_poster(raw_keyframe_path, metadata, variant="A", is_
     return canvas.convert("RGB").filter(ImageFilter.UnsharpMask(radius=1.1, percent=106, threshold=2))
 
 
+def generate_distinct_variant_b_poster(
+    game_title,
+    part_num,
+    subtitle="",
+    creation_date="",
+    is_movie=False,
+    reference_image_path=None,
+    chapters=None,
+    keyframe_paths=None,
+    keyframes=None,
+):
+    """
+    Synthesizes a genuinely distinct Variant B Watercolor Collector Poster (*_baked_master_B.jpg)
+    with a contrasting focal composition/camera angle and palette so YouTube Studio Test & Compare
+    only runs on equal-quality artistic concepts (1 attempt max, gated by ENABLE_DISTINCT_AB_POSTER_GEN=1).
+    """
+    from thumbnail_critic import audit_thumbnail_integrity
+
+    p_raw = str(part_num if part_num is not None else "1").lower()
+    sub_raw = str(subtitle or "").lower()
+    is_amb_eff = ("ambien" in p_raw or "ambian" in p_raw or "ambien" in sub_raw or "ambian" in sub_raw)
+    is_movie_eff = (not is_amb_eff) and bool(is_movie or "movie" in p_raw or "full" in p_raw or "complete game movie" in sub_raw or "full game movie" in sub_raw)
+
+    existing_b = resolve_baked_master_thumbnail(game_title, part_num, subtitle, is_movie=is_movie_eff, variant="B")
+    if existing_b and os.path.exists(existing_b):
+        return existing_b
+
+    image_client = _get_gemini_client(for_image=True)
+    if not image_client:
+        return None
+
+    import io
+    from google.genai import types
+    from gemini_cost_guard import GeminiBudgetExceeded, guarded_generate_content
+
+    bank_sub = _resolve_game_art_bank_dir(game_title)
+    os.makedirs(bank_sub, exist_ok=True)
+    g_slug = os.path.basename(bank_sub)
+    p_slug = "ambience" if is_amb_eff else ("movie" if is_movie_eff else re.sub(r"[^a-z0-9]+", "_", p_raw).strip("_"))
+    out_path_b = (
+        os.path.join(bank_sub, f"{g_slug}_ambience_baked_master_B.jpg")
+        if is_amb_eff
+        else (
+            os.path.join(bank_sub, f"{g_slug}_movie_baked_master_B.jpg")
+            if is_movie_eff
+            else os.path.join(bank_sub, f"{g_slug}_p{p_slug}_baked_master_B.jpg")
+        )
+    )
+
+    chap_lines = [str(c).strip() for c in (chapters or []) if str(c).strip()]
+    keyframe_notes = f"VARIANT B ALTERNATE ANGLE: Game='{game_title}' Part {part_num} | Subtitle='{subtitle}'" + (f" | Chapters: {'; '.join(chap_lines[:5])}" if chap_lines else "")
+    prompt_b = build_baked_master_prompt(
+        game_title=game_title,
+        part_num=(int(part_num) + 100) if str(part_num).isdigit() else part_num,
+        subtitle=subtitle,
+        creation_date=creation_date,
+        is_movie=is_movie,
+        has_reference_frame=bool(reference_image_path or keyframe_paths),
+        keyframe_scene_notes=keyframe_notes[:850],
+    )
+    if str(part_num).isdigit():
+        prompt_b = prompt_b.replace(f"PART {int(part_num) + 100}", f"PART {int(part_num)}")
+    prompt_b += (
+        " DISTINCT VARIANT B COMPOSITION: Frame a dramatic close-up / low-angle alternate focal beat and "
+        "contrasting lighting mood from any standard establishing shot (e.g. intense action close-up or night/sunset contrast)."
+    )
+
+    for model_name in GEMINI_THUMB_IMAGE_MODELS:
+        try:
+            cfg = types.GenerateContentConfig(
+                response_modalities=["IMAGE"],
+                image_config=types.ImageConfig(aspect_ratio="16:9"),
+            )
+            resp = guarded_generate_content(
+                image_client,
+                model=model_name,
+                contents=prompt_b,
+                task="thumbnail_image_variant_b",
+                config=cfg,
+                is_image=True,
+            )
+            cands_resp = getattr(resp, "candidates", None) or []
+            parts_resp = getattr(getattr(cands_resp[0], "content", None), "parts", None) or [] if cands_resp else []
+            for part in parts_resp:
+                inline = getattr(part, "inline_data", None)
+                if inline and getattr(inline, "data", None):
+                    img = Image.open(io.BytesIO(inline.data)).convert("RGB")
+                    if img.size != (1920, 1080):
+                        img = img.resize((1920, 1080), Image.Resampling.LANCZOS)
+                    try:
+                        img = normalize_collector_poster_border(img, border_width=26)
+                    except Exception:
+                        pass
+                    img.save(out_path_b, "JPEG", quality=95, optimize=True)
+                    chk = audit_thumbnail_integrity(
+                        out_path_b,
+                        expected_game=game_title,
+                        expected_part=None if is_movie_eff else part_num,
+                        expected_subtitle=subtitle,
+                        expected_date=creation_date,
+                        expected_chapters=chapters,
+                        use_vision_llm=False,
+                    )
+                    if chk.get("passed", True):
+                        with open(f"{out_path_b}.meta.json", "w") as mf_out:
+                            json.dump(
+                                {
+                                    "game": game_title,
+                                    "part": str(part_num),
+                                    "subtitle": subtitle,
+                                    "distinct_collector_poster": True,
+                                },
+                                mf_out,
+                                indent=2,
+                            )
+                        return out_path_b
+        except GeminiBudgetExceeded:
+            return None
+        except Exception:
+            continue
+    return None
+
+
 def compose_studio_thumbnail(raw_keyframe_path, metadata, variant="A"):
     """
     Main Studio v4.1 Engine (Local-First + Escalation-Only Gemini):
@@ -3229,13 +3356,16 @@ def compose_studio_thumbnail(raw_keyframe_path, metadata, variant="A"):
             raw, intensity="ultra" if variant == "B" else "high"
         )
 
-    # 1. Reuse existing cached baked master ($0.00)
+    # 1. Reuse existing cached baked watercolor master ($0.00)
     force_regen = bool(metadata.get("force_regen"))
-    baked_master_path = None if force_regen else resolve_baked_master_thumbnail(game_title, part_num, subtitle, is_movie=is_movie)
+    allow_raw_local = bool(metadata.get("_allow_raw_keyframe_poster"))
+    baked_master_path = None if force_regen else resolve_baked_master_thumbnail(game_title, part_num, subtitle, is_movie=is_movie, variant=variant)
     if baked_master_path and os.path.exists(baked_master_path):
         metadata["is_collector_poster"] = True
         metadata["baked_master_path"] = baked_master_path
         metadata["poster_source"] = "cached_baked_master"
+        if variant == "B":
+            metadata["variant_b_distinct_collector"] = True
         if metadata.get("_clean_graded_bg_16_9") is None:
             try:
                 with Image.open(baked_master_path) as bm_im:
@@ -3247,9 +3377,10 @@ def compose_studio_thumbnail(raw_keyframe_path, metadata, variant="A"):
                 pass
         return _polish_baked_master(baked_master_path)
 
-    # 2. Local-First Collector Poster ($0.00): test up to 3 local candidates before escalating to Gemini
+    # 2. Local-First Collector Poster ($0.00): clean Art Bank plates (and explicit raw keyframe tests only).
+    # Raw HUD gameplay screenshots never masquerade as Collector Posters on live uploads.
     local_rejection_reasons = []
-    if not force_regen and not metadata.get("_force_gemini_poster"):
+    if not force_regen and not metadata.get("_force_gemini_poster") and (art_bank_cand or allow_raw_local):
         ordered_cands = []
         seen_cands = set()
 
@@ -3260,16 +3391,12 @@ def compose_studio_thumbnail(raw_keyframe_path, metadata, variant="A"):
                     seen_cands.add(ap)
                     ordered_cands.append((cp, is_ab))
 
-        if variant == "A":
+        if art_bank_cand:
             _push_cand(art_bank_cand, True)
+        if allow_raw_local:
             _push_cand(raw_keyframe_path, False)
             for kp in kf_paths:
                 _push_cand(kp, False)
-        else:
-            _push_cand(raw_keyframe_path, False)
-            for kp in kf_paths:
-                _push_cand(kp, False)
-            _push_cand(art_bank_cand, True)
 
         for cand_path, cand_art_bank in ordered_cands[:3]:
             q_res = evaluate_local_keyframe_quality(
@@ -3321,6 +3448,8 @@ def compose_studio_thumbnail(raw_keyframe_path, metadata, variant="A"):
                 if not issues_filtered and safe_ok and score_ok:
                     metadata["is_collector_poster"] = True
                     metadata["poster_source"] = "local_keyframe_collector"
+                    if variant == "B" and cand_art_bank and os.path.abspath(cand_path) != os.path.abspath(art_bank_cand or ""):
+                        metadata["variant_b_distinct_collector"] = True
                     metadata.pop("baked_master_path", None)
                     print(
                         f"🎨 [LOCAL-FIRST POSTER] Rendered {variant} for '{game_title}' Part {part_num} "
@@ -3340,13 +3469,13 @@ def compose_studio_thumbnail(raw_keyframe_path, metadata, variant="A"):
 
         if local_rejection_reasons:
             print(
-                f"🔍 [LOCAL-FIRST POSTER] Local keyframe did not meet channel standard for "
+                f"🔍 [LOCAL-FIRST POSTER] Local art-bank candidate did not pass for "
                 f"'{game_title}' Part {part_num} ({'; '.join(local_rejection_reasons[:2])}) "
                 f"— escalating to Gemini Collector Poster"
             )
 
-    # 3. Quality-Based Escalation to Gemini (1 attempt max, only when local gate rejected or force_regen=True)
-    if (variant == "A" or force_regen) and not metadata.get("_skip_gemini_poster_gen"):
+    # 3. Single-Shot Watercolor Collector Poster Generation (Variant A primary, or opt-in distinct Variant B)
+    if (variant == "A" or force_regen) and not metadata.get("_skip_gemini_poster_gen") and not allow_raw_local:
         baked_master_path = generate_baked_master_with_gemini(
             game_title,
             part_num,
@@ -3374,9 +3503,55 @@ def compose_studio_thumbnail(raw_keyframe_path, metadata, variant="A"):
                     pass
             return _polish_baked_master(baked_master_path)
 
-    # 4. Graceful local Collector Poster fallback if Gemini is capped/skipped/unavailable
-    metadata["is_collector_poster"] = bool(chosen_bg_path and os.path.exists(chosen_bg_path))
-    metadata["poster_source"] = "local_keyframe_collector"
+    if variant == "B":
+        if os.environ.get("ENABLE_DISTINCT_AB_POSTER_GEN") == "1" and not metadata.get("_skip_gemini_poster_gen") and not allow_raw_local:
+            baked_b_path = generate_distinct_variant_b_poster(
+                game_title,
+                part_num,
+                subtitle=subtitle,
+                creation_date=creation_date,
+                is_movie=is_movie,
+                reference_image_path=raw_keyframe_path,
+                chapters=ep_chapters,
+                keyframe_paths=kf_paths,
+                keyframes=metadata.get("keyframes"),
+            )
+            if baked_b_path and os.path.exists(baked_b_path):
+                metadata["variant_b_distinct_collector"] = True
+                metadata["poster_source_b"] = "gemini_distinct_variant_b"
+                return _polish_baked_master(baked_b_path)
+        # Default: do NOT enroll a border-crop clone or raw HUD screenshot in Studio Test & Compare
+        metadata["variant_b_distinct_collector"] = False
+        baked_a_path = resolve_baked_master_thumbnail(game_title, part_num, subtitle, is_movie=is_movie, variant="A")
+        if baked_a_path and os.path.exists(baked_a_path):
+            return _polish_baked_master(baked_a_path)
+
+    # 4. Graceful placeholder & pending queue when Gemini image cap/budget is reached (holds upload via awaiting_complete_package)
+    if allow_raw_local:
+        metadata["is_collector_poster"] = bool(chosen_bg_path and os.path.exists(chosen_bg_path))
+        metadata["poster_source"] = "local_keyframe_collector"
+    else:
+        metadata["is_collector_poster"] = False
+        metadata["poster_source"] = "local_fallback_awaiting_watercolor"
+        try:
+            regen_q = os.path.join(BASE_DIR, "upload_queue", "pending_poster_regen.json")
+            os.makedirs(os.path.dirname(regen_q), exist_ok=True)
+            q_items = json.load(open(regen_q)) if os.path.exists(regen_q) else []
+            entry = {
+                "game_title": game_title,
+                "part_num": part_num,
+                "subtitle": subtitle,
+                "creation_date": creation_date,
+                "is_movie": is_movie,
+            }
+            if entry not in q_items:
+                q_items.append(entry)
+                tmp_rq = f"{regen_q}.tmp.{os.getpid()}"
+                with open(tmp_rq, "w") as _qf:
+                    json.dump(q_items, _qf, indent=2)
+                os.replace(tmp_rq, regen_q)
+        except Exception:
+            pass
     return _render_local_collector_poster(
         chosen_bg_path or raw_keyframe_path,
         metadata,

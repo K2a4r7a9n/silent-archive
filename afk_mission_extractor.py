@@ -272,45 +272,42 @@ def extract_afk_mission_chapters(video_path, part_num, temp_dir=None, game_title
     elif "afk journey" in gt_low:
         mode_specific_rules = (
             "AFK JOURNEY FULL-MODE EXTRACTION RULES:\n"
-            "- Identify EVERY distinct game mode, boss, tower floor, stage number, and challenge played across the batch:\n"
+            "- Capture EVERY rapid mode switch across the recording (even if the player switches modes every 1-2 minutes), "
+            "identifying exact game mode, boss, tower floor, stage number, orders, or challenge:\n"
             "  * Dream Realm Bosses (Marshtoad, King Croaker, Midnight Harvester, Snow Stomper, Talking Root, Skyclops, Necrodrakon, Lone Gaze, Orvonia, Thalassa, Crazed Shellbrute + exact damage number e.g. 1.432T+ Victory)\n"
             "  * Primal Lord / Guild Battle / Guild Raid (Desolate Grounds, Doomscourge, Battle Drills, Ravaged Realm, Nemesis Guild Battle)\n"
             "  * Legend Trial Towers (Season Tower of Light / Nature / Eternity / Will + EXACT Floor number!)\n"
             "  * Phantimal & AFK Stages (Season Phantimal Stage XXX, Phantimal Apex Stage XXX, AFK Stage XXX)\n"
-            "  * Season Events & Challenges (Clashfronts Round/Gatehouse/Matchups, Relentless Rumble, Showdown Smackdown, Cooperative/Ironwall/Arcane Treasure Floor XX, Crystal Defense, Dura's Trials, Fabled Road Level XX, Honor Duel, Arcane Labyrinth)\n"
-            "  * PvP (Supreme Arena, Arena)\n"
-            "  * Story / Routine (Esperia Story Quest, Resonating Hall, Homestead Forge / Alchemy Workshop / Kitchen)\n"
-            "  * Guild, Alliance & League Mail Updates: Any in-game mail or inbox message from your Guild, Alliance, or League (leader/deputy notices, Clashfronts/Guild War strategy, league standings/updates) -> ALWAYS label explicitly as `[Guild & Alliance Mail]: <Exact Subject or Update> - Reading Mail Update`\n"
+            "  * Regular Trials, Daily Orders, PvP & Season Events (Supreme Arena, Arena, Honor Duel, Crystal Defense, Dura's Trials, Fabled Road Level XX, Cooperative/Ironwall/Arcane Treasure Floor XX, Clashfronts Round/Matchups, Arcane Labyrinth)\n"
+            "  * Story / Homestead Routine (Esperia Story Quest, Resonating Hall, Homestead Orders / Forge / Alchemy Workshop / Kitchen)\n"
+            "  * Guild, Alliance & League Mail Updates: Any in-game mail or inbox message from your Guild, Alliance, or League -> ALWAYS label explicitly as `[Guild & Alliance Mail]: <Exact Subject or Update> - Reading Mail Update`\n"
             "  * Gift / Promo / Redeem Codes: Opening Settings -> Others -> Redeem Code or entering/claiming any gift/redemption code -> NEVER group under `[Menu]: Settings & Setup`; ALWAYS label as `[Redeem Codes]: Redeeming Gift Code <EXACT_CODE_IF_VISIBLE> - Code Redemption`\n"
-            "  * Official Patch Notes & Game Updates in Mail: Reading developer mail, version patch notes, hotfix notices, maintenance compensation, or season update announcements -> ALWAYS label as `[Patch Notes & Game Update]: <Exact Patch Version or Update Title> - Reading Patch Notes`\n"
-            "- Label routine/homestead frames as `[Daily Routine]: <Specific Activity>`, and label every combat/mode frame with exact numbers and victory/completion state:\n"
+            "  * Official Patch Notes & Game Updates in Mail: Reading developer mail, version patch notes, hotfix notices, or season update announcements -> ALWAYS label as `[Patch Notes & Game Update]: <Exact Patch Version or Update Title> - Reading Patch Notes`\n"
+            "- Skip redundant consecutive frames inside the exact same mode, boss, and stage number; emit a new chapter whenever the mode, boss, or stage/floor transitions:\n"
             "  MM:SS - [Mode Name]: [Exact Tower Floor / Stage Number / Boss Name & Damage] - [Victory / Clear / Active Action]\n"
         )
     elif "grand theft auto vi" in gt_low or "gta" in gt_low:
         mode_specific_rules = (
-            "GRAND THEFT AUTO VI — ZERO-PRIOR-KNOWLEDGE OPEN-WORLD, DYNAMIC EVENT & STORY INTELLIGENCE RULES:\n"
-            "- ZERO PRIOR-KNOWLEDGE ASSUMPTIONS: Treat training memory or pre-launch trailer rumors about GTA VI as 0% reliable (no online guides exist yet). Rely 100% on visible HUD text, subtitles, book/magazine/menu text, shop/street signage, character/vehicle visuals, and the aligned Spoken Dialogue, Radio/NPC chatter, and Player Commentary.\n"
-            "- FIRST-CLASS NON-MISSION, RANDOM WORLD EVENT & SANDBOX RECOGNITION: Much of GTA VI gameplay is unscripted open-world exploration rather than formal story missions. Recognize ALL activity types accurately — NEVER force every frame into a fake mission:\n"
-            "  * [Story Mission] / [Story Cutscene]: Active main-story objectives, character briefings, hangar/dock deals, or phone/in-car story dialogues.\n"
-            "  * [World Event]: Spontaneous dynamic street incidents, random NPC arguments/brawls/commotions, roadside encounters, impromptu shootouts or holdups, or dynamic wildlife encounters.\n"
-            "  * [Open World Drive] / [Boat & Flight]: Highway/neighborhood cruising, coastal roads, police chases (stars visible), speedboat runs, seaplane flights, or dynamic weather/storms.\n"
-            "  * [Side Activity] / [Safehouse Life]: Safehouse chores & downtime (drilling/wall repairs, painting/renovation, collecting job/rent payments, cardio workout, reading books/magazines like exact visible title 'Lethal By Design' or 'A Long Way to Liberty', arcade/bar/club hangouts).\n"
-            "  * [Gear & Customizing]: Weapon shop / gunsmith upgrades (mention exact weapon/attachments spoken or visible like shotgun sight, muzzle brake, tactical light), car garage mods, wardrobe/haircut changes.\n"
-            "  * [Exploration]: On-foot roaming, dock/compound scouting, browsing interiors, or casual NPC chats.\n"
-            "- CONTEXTUAL COMMON SENSE & CAUSAL ACCURACY:\n"
-            "  * Business, camp, or street signs (e.g. a camp/park sign by a dock) identify a place being visited or scouted — NEVER claim the player lives there unless dialogue confirms it.\n"
-            "  * Distinguish talking about a possible event OR playing a flashback from present reality (e.g. discussing trial eligibility inside prison is a counselor interview, NOT being released).\n"
-            "  * Never invent unverified street/area names or confuse off-screen names (like Brian) with on-screen companions. If no specific proper name is shown or spoken, describe the concrete visible vehicle, action, or location cleanly.\n"
-            "- Format chapter_label as:\n"
-            "   [Category]: [Specific Character / Activity / Encounter / Landmark] - [Concrete Present Action]\n"
+            "GRAND THEFT AUTO VI — DYNAMIC OPEN-WORLD STORY, RANDOM EVENT & UNLOCKABLE CHAPTER RULES:\n"
+            "- ZERO PRIOR-KNOWLEDGE ASSUMPTIONS: Rely 100% on visible HUD text, subtitles, book/magazine/menu text, shop/street signage, character/vehicle visuals, and the aligned Spoken Dialogue, Radio/NPC chatter, and Player Commentary.\n"
+            "- DYNAMIC PACING (NO ARTIFICIAL CAP, NO BLOAT): Do NOT create a chapter for every timestamp. Give busy episodes breathing room while skipping redundant middle frames of the same ongoing drive, weapon-shop browse, or yacht cruise.\n"
+            "- WHAT MUST ALWAYS GET A CHAPTER:\n"
+            "  * Start of a story mission / major cutscene / firefight, AND the transition out into open-world exploration.\n"
+            "  * Spontaneous random world events (unscripted street altercations, impromptu shootouts, NPC commotions, holdups, dynamic wildlife encounters) even when NOT labeled as a mission.\n"
+            "  * Side missions, character hangouts, safehouse moments, and distinct chases.\n"
+            "  * Unlockables, achievements, trophies, collectibles, or notable pickups (cards, cars, weapons, gear/mod unlocks).\n"
+            "- HUMAN, CLEAN CHAPTER TITLES (ZERO `[Category]:` BRACKETS):\n"
+            "  * Write direct, inviting YouTube chapters like 'Warehouse Ambush & Shootout', 'Kenton Tackle & Shot — Pistol Mods & Diving Knife', 'Spontaneous Street Commotion Near Strip Mall', or 'Yacht Party Cutscene & Jet Ski to Island'.\n"
+            "  * ONLY keep square brackets for Mail / Codes / Patch Notes (`[Guild & Alliance Mail]: ...`, `[Redeem Codes]: ...`, `[Patch Notes & Game Update]: ...`).\n"
+            "- CONTEXTUAL ACCURACY: Never treat shop/park signage as a safehouse, distinguish prison counselor interviews/flashbacks from release, and never invent unverified location names.\n"
         )
     else:
         examples_clause = f" (e.g., {known_examples})" if known_examples and "titan reaver" not in known_examples.lower() else ""
         mode_specific_rules = (
-            f"Identify the exact in-game mode, level/stage number, quest name, boss name{examples_clause}, location, dynamic world event, or sandbox activity.\n"
-            "ZERO-HALLUCINATION RULE: Rely 100% on visible HUD text, subtitles, signage, and the aligned spoken dialogue/commentary below. NEVER invent unverified plot twists, releases, or locations from memory.\n"
-            "Format chapter_label as:\n"
-            "   [Mode or Activity]: [Specific Quest / World Event / Level / Location] - [Action / Victory / Completion Status]\n"
+            f"Identify genuine game-specific milestones: exact mission/boss/quest starts{examples_clause}, transitions into open exploration, "
+            "spontaneous side/world events, unlockables/achievements, collectibles/gear pickups, and major activity switches.\n"
+            "ZERO-HALLUCINATION RULE: Rely 100% on visible HUD text, subtitles, signage, and the aligned spoken dialogue/commentary below.\n"
+            "Write natural, clean chapter titles without noisy bracket spam (only use brackets for Mail / Codes / Patch Notes), skipping redundant mid-activity frames.\n"
         )
 
     transcript_segments = []
@@ -319,21 +316,22 @@ def extract_afk_mission_chapters(video_path, part_num, temp_dir=None, game_title
 
     free_roam_ban = "'Free Roam', " if "dmz" in gt_low else ""
     prompt_header_top = (
-        f"You are analyzing gameplay frames from '{game_title}' (Part {part_num}) to create accurate, high-retention YouTube chapters and activity breakdowns.\n"
-        "Inspect on-screen Quest/Objective text, top-left help prompts, top-right cash/wanted/weapon HUD, menus/books, dialogue subtitles, signage, vehicles, and street events.\n"
+        f"You are analyzing gameplay frames from '{game_title}' (Part {part_num}) to create accurate, high-retention YouTube chapters.\n"
+        "Inspect on-screen Quest/Objective text, top-left help prompts, top-right cash/wanted/weapon HUD, achievement/unlock popups, menus/books, dialogue subtitles, signage, vehicles, and street events.\n"
         "UNIVERSAL VIEWER-INFO RULE: Whenever frames show Alliance/League/Guild Mail, Redeeming Gift/Promo Codes, or Official Game Updates / Patch Notes in Mail, ALWAYS output a dedicated timestamped chapter using `[Guild & Alliance Mail]: ...`, `[Redeem Codes]: ...`, or `[Patch Notes & Game Update]: ...` so viewers can jump straight to them.\n"
         f"{mode_specific_rules}"
     )
+    start_ts_lbl = "00:00:00" if use_hours else "00:00"
     prompt_header_tail = (
         "Output ONLY valid JSON in this exact schema (no markdown backticks):\n"
         "{\"chapters\": [{\"timestamp\": \"MM:SS\", \"mode\": \"...\", \"level_or_stage\": \"...\", "
         "\"challenge_or_boss\": \"...\", \"status\": \"Completed|Victory|Active\", "
-        "\"chapter_label\": \"[Category]: Specific Mission, Event or Activity - Concrete Action\"}]}\n"
+        "\"chapter_label\": \"Clean Specific Mission, World Event, Mode Switch, or Unlockable Title\"}]}\n"
         "Strict Rules:\n"
-        "1. Include ONE entry for EVERY timestamp provided in chronological order.\n"
-        f"2. If timestamp {'00:00:00' if use_hours else '00:00'} is in this batch, its timestamp MUST be {'00:00:00' if use_hours else '00:00'}.\n"
-        f"3. NEVER output 'N/A', 'Video Start', 'Battle Begin', 'Battle Ended', 'Rewards Screen', 'Loading Screen', {free_roam_ban}or the word 'walkthrough' (and prefer specific driving/world-event/activity descriptions over vague bare 'Free Roam').\n"
-        "4. Group generic Settings / Options menus under '[Menu]: Settings & Setup' EXCEPT when redeeming codes or reading Mail / Patch Notes / Alliance / Guild / League Updates.\n"
+        f"1. Output chapters DYNAMICALLY ONLY where a meaningful new mission, mode, world event, unlockable/collectible, or scene transition begins — skip redundant middle frames of the same ongoing drive, store menu, or hangout. Always include the opening {start_ts_lbl} chapter.\n"
+        f"2. If timestamp {start_ts_lbl} starts this episode, use timestamp {start_ts_lbl}.\n"
+        f"3. NEVER output 'N/A', 'Video Start', 'Battle Begin', 'Battle Ended', 'Rewards Screen', 'Loading Screen', {free_roam_ban}or the word 'walkthrough'.\n"
+        "4. Group generic Settings / Options menus cleanly ONLY if meaningful, EXCEPT when redeeming codes or reading Mail / Patch Notes / Alliance / Guild / League Updates.\n"
     )
 
     raw_text = ""
@@ -362,7 +360,16 @@ def extract_afk_mission_chapters(video_path, part_num, temp_dir=None, game_title
                     if batch_digest:
                         batch_digest_block = f"\n[EPISODE SPOKEN DIALOGUE & COMMENTARY TIMELINE]:\n{batch_digest}\n"
             prompt_header = f"{prompt_header_top}{batch_digest_block}{prompt_header_tail}"
-            contents = [prompt_header + f"\nAnalyze these {len(batch_frames)} timestamps in order:"]
+            if ("afk journey" in gt_low) or ("multiplayer" in gt_low) or ("dmz" in gt_low):
+                batch_intro = f"\nAnalyze these {len(batch_frames)} timestamps in order:"
+            else:
+                batch_intro = (
+                    f"\nBelow are {len(batch_frames)} candidate visual snapshots from this segment. "
+                    "ONLY emit chapters where a genuinely NEW story mission, exploration transition, "
+                    "spontaneous random world event, side activity/hangout, or unlockable/achievement/collectible/pickup begins — "
+                    "SKIP the majority of frames continuing the same room, drive, shop browse, or chase:"
+                )
+            contents = [prompt_header + batch_intro]
             opened_imgs = []
             for item_f in batch_frames:
                 t_val, ts_str, img_path = item_f[0], item_f[1], item_f[2]
@@ -565,9 +572,9 @@ def extract_afk_mission_chapters(video_path, part_num, temp_dir=None, game_title
                     "Late-Game Objective Defense & Closing Kills",
                 ]
                 ocr_lines.append(f"{ts_str} - {mp_steps[min(idx, len(mp_steps) - 1)]}")
-            elif idx == 0:
+            elif "afk" in gt_low and idx == 0:
                 ocr_lines.append(f"{ts_str} - [Daily Routine]: Esperia Opening Prep & Lineup Check")
-            else:
+            elif "afk" in gt_low:
                 afk_steps = [
                     "[Dream Realm]: Boss Rotation & Damage Push",
                     "[Legend Trial]: Tower Climb & Faction Clear",
@@ -576,6 +583,12 @@ def extract_afk_mission_chapters(video_path, part_num, temp_dir=None, game_title
                     "[Resonating Hall]: Synergy Upgrade & Boss Finale",
                 ]
                 ocr_lines.append(f"{ts_str} - {afk_steps[(idx - 1) % len(afk_steps)]}")
+            elif idx == 0:
+                ocr_lines.append(f"{ts_str} - Opening Scene & Early Action")
+            else:
+                # Non-AFK fallback when Gemini Vision is unavailable: emit sparse non-AFK transitions, never AFK Journey templates
+                if idx % 3 == 0:
+                    ocr_lines.append(f"{ts_str} - Exploration & Encounter Progression")
         raw_text = "\n".join(ocr_lines)
 
     lines = []
@@ -689,6 +702,59 @@ def sanitize_series_chapters(chapters, game_title="", use_hours=False):
     cleaned = []
     seen_daily_chore = False
     prev_norm = ""
+    prev_group = ""
+    prev_loc_prefix = ""
+    prev_kept_sec = 0
+    afk_only_terms = ("esperia", "dream realm", "phantimal", "resonating hall", "legend trial")
+
+    openworld_filler_patterns = [
+        r"\binspecting parked vehicles\b",
+        r"\bchecking pet terrarium\b",
+        r"\bgame save\b",
+        r"\bwaiting for afternoon\b",
+        r"\bleaving residence on foot\b",
+        r"\bsafehouse exterior\s*-\s*arriving on foot\b",
+    ]
+    openworld_milestone_kws = (
+        "mission", "world event", "random event", "commotion", "ambush", "shootout", "gunfight",
+        "firefight", "heist", "robbery", "hold-up", "holdup", "collectible", "unlock", "achievement",
+        "trophy", "pickup", "discovered", "found ", "new weapon", "new car", "car respray", "crafting",
+        "molotov", "stray animal", "labrador", "pedestrian collision", "prison", "seaplane", "cutscene",
+        "yacht party", "jet ski", "supercar", "club", "fleeing", "hangout", "diner", "meeting lucia",
+        "meeting mattia", "bank", "bonus", "loot", "cash", "crystal", "hand-to-hand", "combat",
+        "redeem", "patch note", "guild & alliance",
+    )
+
+    def _ts_to_seconds(ts_s: str) -> int:
+        parts = [int(p) for p in ts_s.split(":") if p.isdigit()]
+        if len(parts) == 3:
+            return parts[0] * 3600 + parts[1] * 60 + parts[2]
+        if len(parts) == 2:
+            return parts[0] * 60 + parts[1]
+        return 0
+
+    def _openworld_activity_group(txt: str) -> str:
+        low = txt.lower()
+        if any(mk in low for mk in openworld_milestone_kws):
+            return ""
+        for grp, keys in (
+            ("yacht", ("yacht", "luxury yacht")),
+            ("captains_cabin", ("the captains cabin", "captain's cabin")),
+            ("gun_shop", ("weapon shop", "pistol attachments", "melee weapons", "weapon wheel", "gunsmith", "kenton tackle", "workbench")),
+            ("store_van", ("retail phone store", "store counter", "van cargo", "cargo unload", "alleyway van", "local shop")),
+            ("safehouse", ("safehouse", "living room", "kitchen", "bedroom", "hallway", "bathroom", "couch", "morning routine", "morning check-in", "grooming", "pull-up", "stroll outside")),
+            ("suburban_house", ("suburban house", "suburban street", "suburban neighborhood", "suburban driveway", "suburban porch", "stilt house", "stilt garage", "waterfront property", "residential street")),
+            ("home_renovation", ("home renovation", "drilling furniture", "assembling furniture")),
+            ("police_chase", ("police chase", "evading law enforcement", "wanted", "foot chase", "foot pursuit", "sprinting down", "truck chase", "coach chase", "bridge collision", "spinning out", "checking map")),
+            ("seaplane_flight", ("seaplane flight", "flying over")),
+            ("water_boat", ("waterfront", "boat dock", "canal", "coastal waters", "city waterways", "bay waters", "tropical islands", "steering speedboat", "heading down to the waterway")),
+            ("strength_training", ("strength training", "pull-ups", "bench presses")),
+            ("phone", ("smartphone", "checking phone", "reading phone", "radial menu", "game save")),
+            ("driving", ("sunbelt highway", "cruising", "city thoroughfare", "driving along", "driving past", "driving ", "elevated expressway", "highway junction", "intersection turn", "urban corner", "scrap yard road", "convertible", "pickup truck", "sports coupe", "suburban suv", "gps route", "leaving the neighborhood by suv")),
+        ):
+            if any(k in low for k in keys):
+                return grp
+        return ""
 
     for idx, raw_ch in enumerate(chapters):
         if isinstance(raw_ch, dict):
@@ -707,13 +773,19 @@ def sanitize_series_chapters(chapters, game_title="", use_hours=False):
         for pat, rep in ocr_replacements:
             title = re.sub(pat, rep, title)
 
+        # Prevent AFK Journey templates from ever leaking into non-AFK series
+        if not is_afk and any(term in title.lower() for term in afk_only_terms):
+            if is_zero:
+                title = "Opening Scene & Early Action"
+            else:
+                continue
+
         # Series-specific rewrites & filler pruning (never drop viewer-info mail/codes/patch-notes chapters)
         if (not is_zero) and (not is_viewer_info) and any(re.search(dp, title) for dp in drop_non_zero_patterns):
             continue
 
         if is_mp:
             if is_zero and any(re.search(dp, title) for dp in drop_non_zero_patterns):
-                # Keep map/mode prefix if present before ':'
                 if ":" in title:
                     prefix = title.split(":", 1)[0].strip()
                     title = f"{prefix}: Opening Push & First Hardpoint"
@@ -739,11 +811,43 @@ def sanitize_series_chapters(chapters, game_title="", use_hours=False):
         elif is_plink:
             if not is_zero and any(k in title.lower() for k in ("menu", "inventory", "idle wait")):
                 continue
+        else:
+            # Open-world / story games (e.g. GTA VI): remove redundant bracket spam, keep Mail/Codes/Patch Notes clean
+            if not is_viewer_info:
+                title = re.sub(
+                    r"^\[(?:Menu|Open World Drive|Side Activity|Exploration|Safehouse Life|Gear & Customizing|"
+                    r"Boat & Flight|Story Mission|Story Cutscene|World Event|Combat|Daily Routine|Gameplay|Outro)\]:\s*",
+                    "",
+                    title,
+                    flags=re.I,
+                ).strip()
+            if (not is_zero) and (not is_viewer_info) and not any(mk in title.lower() for mk in openworld_milestone_kws):
+                if any(re.search(fp, title.lower()) for fp in openworld_filler_patterns):
+                    continue
 
         norm = re.sub(r"[^a-z0-9]", "", title.lower())
         if norm == prev_norm and cleaned:
             continue
+
+        cur_sec = _ts_to_seconds(ts_str)
+        cur_group = ""
+        loc_prefix = title.split(" - ", 1)[0].strip().lower() if " - " in title else ""
+        if not is_afk and not is_mp and not is_dmz and not is_plink:
+            cur_group = _openworld_activity_group(title)
+            is_milestone = any(mk in title.lower() for mk in openworld_milestone_kws)
+            is_end_screen = "end screen" in title.lower()
+            if (not is_zero) and (not is_viewer_info) and (not is_end_screen) and cleaned:
+                if cur_group and cur_group == prev_group:
+                    continue
+                if loc_prefix and loc_prefix == prev_loc_prefix and not is_milestone:
+                    continue
+                if (not is_milestone) and (cur_sec - prev_kept_sec) < 90:
+                    continue
+
         prev_norm = norm
+        prev_group = cur_group
+        prev_loc_prefix = loc_prefix
+        prev_kept_sec = cur_sec
         cleaned.append(f"{ts_str} - {title}")
 
     start_ts = "00:00:00" if use_hours else "00:00"

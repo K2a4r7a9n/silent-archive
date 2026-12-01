@@ -3526,6 +3526,7 @@ def _process_video_file_impl(video_path):
                     "part_num": None if is_ambiance else part_num,
                     "subtitle": subtitle,
                     "variant": "B",
+                    "distinct_collector_poster": bool(thumb_meta.get("variant_b_distinct_collector", False)),
                     "created_at": datetime.now(timezone.utc).isoformat(),
                 }, vmf, indent=2)
         except Exception:
@@ -4069,9 +4070,10 @@ def _process_video_file_impl(video_path):
         "thumbnail_file": thumb_path,
         "thumbnail_path": thumb_path,
         "thumbnail_variant_b": thumb_variant_b,
+        "variant_b_distinct_collector": bool(thumb_meta.get("variant_b_distinct_collector", False)),
         "subtitles_file": vtt_path,
         "subtitle_path": vtt_path,
-        "is_collector_poster": bool(thumb_meta.get("is_collector_poster", True)),
+        "is_collector_poster": bool(thumb_meta.get("is_collector_poster", False)),
         "is_compilation": bool(is_ambiance),
         "is_ambiance": bool(is_ambiance),
         "shorts_generated": True if is_ambiance else False,
@@ -4083,7 +4085,7 @@ def _process_video_file_impl(video_path):
         "in_video_intro_detected": eff_in_vid_intro,
         "in_video_outro_detected": eff_in_vid_outro,
         "has_live_commentary": bool(has_live_commentary),
-        "status": "ready_for_upload" if (bool(thumb_meta.get("is_collector_poster", True)) or is_priority_launch_game(game_title)) else "awaiting_complete_package",
+        "status": "ready_for_upload" if bool(thumb_meta.get("is_collector_poster", False)) else "awaiting_complete_package",
         "keyframes": scored_keyframes,
         "creation_date": date_badge if is_afk else "",
         "content_date": date_title if is_afk else "",
@@ -4325,18 +4327,12 @@ def process_staged_package(pkg_path):
                 pkg["is_collector_poster"] = True
                 pkg_updated = True
                 logger.info(f"🎨 [COMPLETE-PACKAGE GATE] Collector Poster verified & exported for {game_title} Part {part_num}!")
-            elif is_priority_launch_game(game_title):
-                logger.info(
-                    f"🚀 [LAUNCH PRIORITY FAST-TRACK] Uploading {game_title} Part {part_num} now using studio-composited keyframe "
-                    f"(Collector Poster stays queued in pending_poster_regen.json for automatic post-upload upgrade)."
-                )
             else:
-                logger.info(f"⏸️ [COMPLETE-PACKAGE GATE] Holding {game_title} Part {part_num} — awaiting True Collector Poster thumbnail.")
+                logger.info(f"⏸️ [COMPLETE-PACKAGE GATE] Holding {game_title} Part {part_num} — awaiting True Watercolor Collector Poster thumbnail.")
                 return False
         except Exception as cp_err:
-            if not is_priority_launch_game(game_title):
-                logger.warning(f"Collector poster readiness check notice: {cp_err}")
-                return False
+            logger.warning(f"Collector poster readiness check notice: {cp_err}")
+            return False
 
     # Ensure Copyright Music Shield (v3, zero-leak) & Broadcast EBU R128 Audio Mastering BEFORE mixing external voice memos
     force_audio_after_shield = False

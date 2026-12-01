@@ -411,11 +411,24 @@ def run_all_invariant_checks() -> int:
 
         thumbnail_studio.generate_baked_master_with_gemini = _forbid_gemini
         try:
+            # Verify raw gameplay keyframe WITHOUT _allow_raw_keyframe_poster does NOT claim is_collector_poster=True
+            raw_blocked_meta = {
+                "game_title": "Grand Theft Auto VI",
+                "part_num": 997,
+                "dynamic_subtitle": "Vice Beach Patrol",
+                "keyframes": [{"file_path": crisp_kf, "aesthetic_score": 88}],
+                "_skip_gemini_poster_gen": True,
+            }
+            thumbnail_studio.compose_studio_thumbnail(crisp_kf, raw_blocked_meta, variant="A")
+            if raw_blocked_meta.get("is_collector_poster") is not False:
+                fail(f"Expected raw keyframe without art bank to hold is_collector_poster=False, got {raw_blocked_meta.get('is_collector_poster')}")
+
             test_meta = {
                 "game_title": "Grand Theft Auto VI",
                 "part_num": 999,
                 "dynamic_subtitle": "Vice Beach Patrol",
                 "keyframes": [{"file_path": crisp_kf, "aesthetic_score": 88}],
+                "_allow_raw_keyframe_poster": True,
             }
             rendered_local = thumbnail_studio.compose_studio_thumbnail(crisp_kf, test_meta, variant="A")
             if test_meta.get("poster_source") != "local_keyframe_collector" or not test_meta.get("is_collector_poster"):
@@ -446,6 +459,7 @@ def run_all_invariant_checks() -> int:
                 "part_num": 998,
                 "dynamic_subtitle": "Vice Beach Patrol",
                 "keyframes": [{"file_path": pillar_kf, "aesthetic_score": 88}],
+                "_allow_raw_keyframe_poster": True,
             }
             rendered_pillar = thumbnail_studio.compose_studio_thumbnail(pillar_kf, pillar_meta, variant="A")
             if pillar_meta.get("poster_source") != "local_keyframe_collector":
@@ -1379,6 +1393,71 @@ def run_all_invariant_checks() -> int:
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = old_v
+
+    # Dynamic Game-Specific Chapters, Non-AFK Gatekeeper Leak Block & Distinct A/B Pair Verification
+    from afk_mission_extractor import sanitize_series_chapters
+    gta_raw_chs = [
+        "00:00 - [Open World Drive]: Sunbelt Highway - Cruising",
+        "01:30 - [Gear & Customizing]: Kenton Tackle & Shot - Browsing Guns",
+        "03:00 - [Gear & Customizing]: Pistol Attachments - Aftermath Suppressor",
+        "04:30 - [World Event]: Spontaneous Street Brawl Near Diner",
+        "06:00 - [Side Activity]: Collectible Card Pickup at Pier",
+        "07:30 - [Boat & Flight]: Luxury Yacht - Cruising Open Water",
+        "09:00 - [Exploration]: Yacht Deck - Walking Around",
+        "10:30 - [Exploration]: Inspecting Parked Vehicles",
+        "12:00 - [Daily Routine]: Esperia Opening Prep & Lineup Check",
+    ]
+    gta_clean = sanitize_series_chapters(gta_raw_chs, game_title="Grand Theft Auto VI")
+    gta_joined = "\n".join(gta_clean).lower()
+    if (
+        len(gta_clean) != 5
+        or "[open world drive]:" in gta_joined
+        or "esperia" in gta_joined
+        or ("[" in gta_joined and "world event" in gta_joined)
+        or "spontaneous street brawl" not in gta_joined
+        or "collectible card" not in gta_joined
+    ):
+        fail(f"sanitize_series_chapters did not properly de-bloat/isolate GTA VI chapters: {gta_clean}")
+
+    afk_mode_chs = [
+        "00:00 - [Dream Realm]: Marshtoad 1.43T Victory",
+        "02:00 - [Legend Trial]: Season Tower of Light Floor 90",
+        "04:00 - [Phantimal Stages]: Season Phantimal Stage 120",
+        "06:00 - [Dream Realm]: King Croaker Damage Push",
+    ]
+    afk_clean = sanitize_series_chapters(afk_mode_chs, game_title="AFK Journey")
+    if len(afk_clean) != 4:
+        fail(f"sanitize_series_chapters collapsed distinct AFK Journey mode transitions: {afk_clean}")
+
+    _gk_afk_leak = PreflightAuditGatekeeper(
+        {
+            "game_title": "Grand Theft Auto VI",
+            "title": "Esperia Opening & Synergy Upgrade — Grand Theft Auto VI (Part 33)",
+            "chapters": ["00:00 - Daily Routine", "02:00 - Dream Realm Boss Push"],
+            "description": "desc",
+            "tags": ["a"] * 5,
+            "thumbnail_path": "",
+        },
+        base_dir=BASE_DIR,
+    )
+    _gk_afk_leak.audit_chapter_markers()
+    if not any("CROSS-GAME CHAPTER CONTAMINATION" in f for f in _gk_afk_leak.critical_failures):
+        fail("PreflightAuditGatekeeper failed to block AFK Journey chapter/title leak in Grand Theft Auto VI!")
+
+    import youtube_studio_auditor as ysa_mod
+    from PIL import Image as _PILImg
+    with tempfile.TemporaryDirectory(prefix="sa_ab_pair_") as td_ab:
+        im_a = os.path.join(td_ab, "a.jpg")
+        im_b = os.path.join(td_ab, "b.jpg")
+        base_ab = _PILImg.new("RGB", (1920, 1080), (45, 75, 110))
+        base_ab.save(im_a, "JPEG", quality=92)
+        base_ab.crop((32, 32, 1888, 1048)).resize((1920, 1080)).save(im_b, "JPEG", quality=92)
+        ok_ab_crop, reason_ab = ysa_mod.is_valid_distinct_ab_pair(im_a, im_b, pkg={"variant_b_distinct_collector": True})
+        if ok_ab_crop:
+            fail("is_valid_distinct_ab_pair accepted a border-cropped duplicate!")
+        ok_ab_flag, _ = ysa_mod.is_valid_distinct_ab_pair(im_a, im_b, pkg={"variant_b_distinct_collector": False})
+        if ok_ab_flag:
+            fail("is_valid_distinct_ab_pair accepted unflagged Variant B!")
 
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Format E2E Fixtures, Per-Episode Budget Cap & Canary Mode")
 

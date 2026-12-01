@@ -383,6 +383,18 @@ class PreflightAuditGatekeeper:
             self.warnings.append("No structured chapter markers found in metadata.")
             return
 
+        game_low = str(self.meta.get("game_title") or "").lower()
+        is_afk_ep = "afk" in game_low
+        if not is_afk_ep:
+            afk_leak_terms = ("esperia", "dream realm", "phantimal", "resonating hall", "legend trial")
+            title_sub_blob = f"{self.meta.get('title', '')} {self.meta.get('dynamic_subtitle', '')}".lower()
+            for term in afk_leak_terms:
+                if term in title_sub_blob:
+                    self.critical_failures.append(
+                        f"[CROSS-GAME CHAPTER CONTAMINATION] Non-AFK episode '{self.meta.get('game_title')}' contains AFK Journey term '{term}' in title/subtitle!"
+                    )
+                    break
+
         # First chapter must start at 00:00:00
         first_ts = chapters[0].get("timestamp_sec", 0)
         first_str = chapters[0].get("timestamp_str", "00:00:00")
@@ -396,6 +408,14 @@ class PreflightAuditGatekeeper:
             sec = ch.get("timestamp_sec", 0)
             title_text = ch.get("title", "")
             self._scan_text(title_text, f"Chapter {idx+1} title ('{title_text}')")
+            if not is_afk_ep:
+                ch_low = title_text.lower()
+                for term in ("esperia", "dream realm", "phantimal", "resonating hall", "legend trial"):
+                    if term in ch_low:
+                        self.critical_failures.append(
+                            f"[CROSS-GAME CHAPTER CONTAMINATION] Chapter {idx+1} ('{title_text}') leaks AFK Journey term '{term}' into '{self.meta.get('game_title')}'!"
+                        )
+                        break
 
             if sec <= prev_sec and idx > 0:
                 self.critical_failures.append(

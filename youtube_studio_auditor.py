@@ -1300,6 +1300,74 @@ def sync_unpinned_channel_comments_studio(max_pins: int = 3, dry_run: bool = Fal
     return {"status": "ok", "pending_unpinned": max(0, len(all_unpinned) - len(pinned_ids)), "pinned": len(pinned_ids), "results": results}
 
 
+def is_valid_distinct_ab_pair(variant_a_path: str, variant_b_path: str, pkg: dict = None):
+    """
+    Validates that Thumbnail A and Thumbnail B are genuinely distinct, equal-quality
+    Collector Posters (never identical/border-cropped clones or raw HUD screenshots).
+    """
+    if not variant_a_path or not variant_b_path:
+        return False, "missing_inputs"
+    if not (os.path.exists(variant_a_path) and os.path.exists(variant_b_path)):
+        return False, "thumbnail_file_missing"
+    if os.path.abspath(variant_a_path) == os.path.abspath(variant_b_path):
+        return False, "identical_paths"
+    if os.path.getsize(variant_a_path) > 2097152 or os.path.getsize(variant_b_path) > 2097152:
+        return False, "thumbnail_over_2mb"
+
+    has_distinct_flag = bool((pkg or {}).get("variant_b_distinct_collector"))
+    vb_meta_p = f"{variant_b_path}.meta.json"
+    if not has_distinct_flag and os.path.exists(vb_meta_p):
+        try:
+            with open(vb_meta_p, "r", encoding="utf-8") as vmf:
+                vm = json.load(vmf) or {}
+            has_distinct_flag = bool(vm.get("distinct_collector_poster"))
+        except Exception:
+            pass
+    if not has_distinct_flag:
+        return False, "variant_b_not_distinct_collector_poster"
+
+    try:
+        from PIL import Image, ImageChops, ImageStat
+        import math
+        with Image.open(variant_a_path) as im_a, Image.open(variant_b_path) as im_b:
+            wa, ha = im_a.size
+            wb, hb = im_b.size
+            crop_a = im_a.convert("L").crop((int(wa * 0.04), int(ha * 0.20), int(wa * 0.96), int(ha * 0.94))).resize((160, 90), Image.Resampling.BILINEAR)
+            crop_b = im_b.convert("L").crop((int(wb * 0.04), int(hb * 0.20), int(wb * 0.96), int(hb * 0.94))).resize((160, 90), Image.Resampling.BILINEAR)
+        mad = float(ImageStat.Stat(ImageChops.difference(crop_a, crop_b)).mean[0])
+        pa = list(crop_a.getdata())
+        pb = list(crop_b.getdata())
+        n = float(len(pa))
+        ma = sum(pa) / n
+        mb = sum(pb) / n
+        num = sum((a - ma) * (b - mb) for a, b in zip(pa, pb))
+        den_a = math.sqrt(sum((a - ma) ** 2 for a in pa))
+        den_b = math.sqrt(sum((b - mb) ** 2 for b in pb))
+        corr = num / (den_a * den_b) if (den_a > 0 and den_b > 0) else 1.0
+        if mad < 22.0 or corr >= 0.85:
+            return False, f"clone_or_crop_variant_b (mad={mad:.1f}, corr={corr:.2f})"
+    except Exception as img_err:
+        return False, f"ab_image_compare_error: {img_err}"
+
+    try:
+        from thumbnail_critic import audit_thumbnail_integrity
+        exp_g = (pkg or {}).get("game_title", "")
+        exp_p = (pkg or {}).get("part_num")
+        exp_s = (pkg or {}).get("dynamic_subtitle", "")
+        exp_d = (pkg or {}).get("creation_date", "")
+        chk_a = audit_thumbnail_integrity(variant_a_path, expected_game=exp_g, expected_part=exp_p, expected_subtitle=exp_s, expected_date=exp_d, use_vision_llm=False)
+        if not chk_a.get("passed", True):
+            return False, f"variant_a_failed_integrity: {chk_a.get('issues')}"
+        chk_b = audit_thumbnail_integrity(variant_b_path, expected_game=exp_g, expected_part=exp_p, expected_subtitle=exp_s, expected_date=exp_d, use_vision_llm=False)
+        filtered_b = [iss for iss in (chk_b.get("issues") or []) if "MISSING COLLECTOR POSTER BORDER" not in str(iss)]
+        if filtered_b:
+            return False, f"variant_b_failed_integrity: {filtered_b}"
+    except Exception:
+        pass
+
+    return True, "ok"
+
+
 def enable_thumbnail_ab_test_studio(
     video_id: str,
     variant_a_path: str,
@@ -1307,8 +1375,9 @@ def enable_thumbnail_ab_test_studio(
     page=None,
     dry_run: bool = False,
     launch_if_closed: bool = False,
+    pkg: dict = None,
 ) -> dict:
-    """Enables YouTube Studio's native 'Test & compare' A/B thumbnail experiment when both assets are <2MB."""
+    """Enables YouTube Studio's native 'Test & compare' A/B thumbnail experiment when both assets are distinct equal-quality Collector Posters."""
     checked_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     if not video_id or not variant_a_path or not variant_b_path:
         return {"video_id": video_id or "", "status": "error", "enabled": False, "error": "missing_inputs"}
@@ -1316,6 +1385,9 @@ def enable_thumbnail_ab_test_studio(
         return {"video_id": video_id, "status": "error", "enabled": False, "error": "thumbnail_file_missing"}
     if os.path.getsize(variant_a_path) > 2097152 or os.path.getsize(variant_b_path) > 2097152:
         return {"video_id": video_id, "status": "error", "enabled": False, "error": "thumbnail_over_2mb"}
+    valid_ab, ab_reason = is_valid_distinct_ab_pair(variant_a_path, variant_b_path, pkg=pkg)
+    if not valid_ab:
+        return {"video_id": video_id, "checked_at": checked_at, "status": "skipped_invalid_ab_pair", "enabled": False, "error": ab_reason}
 
     own_page = None
     pw_ctx = None
@@ -1445,6 +1517,7 @@ def sync_thumbnail_ab_tests_studio(max_tests: int = 1, dry_run: bool = False, la
                 and va != vb
                 and not pkg.get("studio_ab_test_enabled")
                 and os.path.exists(va) and os.path.exists(vb)
+                and is_valid_distinct_ab_pair(va, vb, pkg=pkg)[0]
             ):
                 cands.append((qp, vid, va, vb, pkg))
         except Exception:
@@ -1476,7 +1549,7 @@ def sync_thumbnail_ab_tests_studio(max_tests: int = 1, dry_run: bool = False, la
         return {"status": "skipped_cdp_offline", "pending_tests": len(cands), "enabled": 0, "results": []}
     try:
         for qp, vid, va, vb, pkg in cands[:max(1, int(max_tests))]:
-            res = enable_thumbnail_ab_test_studio(vid, va, vb, page=pg, dry_run=dry_run, launch_if_closed=False)
+            res = enable_thumbnail_ab_test_studio(vid, va, vb, page=pg, dry_run=dry_run, launch_if_closed=False, pkg=pkg)
             results.append(res)
             if res.get("enabled"):
                 enabled_cnt += 1
