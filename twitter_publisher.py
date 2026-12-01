@@ -204,6 +204,16 @@ _X_CREDITS_BACKOFF_FILE = os.path.join(BASE_DIR, "logs", "x_credits_state.json")
 _X_READ_CREDITS_BACKOFF_FILE = os.path.join(BASE_DIR, "logs", "x_read_credits_state.json")
 
 
+def is_x_auto_post_enabled() -> bool:
+    """Returns False when ENABLE_X_AUTO_POST is explicitly disabled (`0`/`false`/`off`/`no`) in env or .env."""
+    val = os.environ.get("ENABLE_X_AUTO_POST")
+    if val is None or not str(val).strip():
+        val = _load_env_var("ENABLE_X_AUTO_POST")
+    if val is None or not str(val).strip():
+        return True
+    return str(val).strip().lower() not in ("0", "false", "off", "no")
+
+
 def is_x_credits_depleted(write_only: bool = False) -> bool:
     """
     Checks if X API v2 recently returned HTTP 402 (credits-depleted) and is within its cooldown window.
@@ -394,6 +404,9 @@ def publish_tweet(tweet_text, image_path=None, reply_prompt=None, poll_data=None
     - Self-Reply #3 (Optional): Timestamped Chapter Highlights + Series Binge Playlist (`chapter_thread_text`)
     """
     import re
+    if not is_x_auto_post_enabled():
+        print("⏸️ [X AUTO-POST PAUSED] ENABLE_X_AUTO_POST=0 — skipping live X publish while keeping local copy.")
+        return {"status": "paused_by_config"}
     if is_x_credits_depleted(write_only=True):
         return False
 

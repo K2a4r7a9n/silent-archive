@@ -857,6 +857,92 @@ def sanitize_series_chapters(chapters, game_title="", use_hours=False):
     return cleaned
 
 
+MUNDANE_SUBTITLE_BANLIST = (
+    "game save", "save slots", "text messages", "social media browsing",
+    "safehouse life", "phone check", "checking phone", "suburban porch",
+    "suburban driveway", "settings", "menu navigation", "loading screen",
+    "radial menu", "weapon wheel", "managing save",
+)
+
+
+def _subtitle_has_mundane_term(text: str) -> bool:
+    low = str(text or "").lower()
+    return any(term in low for term in MUNDANE_SUBTITLE_BANLIST)
+
+
+def _pick_clickable_subtitle_from_chapters(chapters: list[str]) -> str:
+    """Ranks non-mundane chapters by action/curiosity value and formats a 2-beat <=33-char subtitle."""
+    excitement_kws = (
+        "shootout", "gunfight", "brawl", "combat", "ambush", "heist", "robbery",
+        "chase", "escape", "fleeing", "labrador", "stray", "collectible", "unlock",
+        "achievement", "crafting", "molotov", "loot", "cash", "party", "jet ski",
+        "supercar", "club", "collision", "dispute", "prison", "seaplane", "shark",
+        "swamp", "shipwreck", "cargo", "tanker", "snake", "alligator", "cop", "police",
+    )
+    scored = []
+    for idx_c, ch in enumerate(chapters or []):
+        body = re.sub(r"^\d{1,2}:\d{2}(?::\d{2})?\s*[-:]\s*", "", str(ch)).strip()
+        body = re.sub(r"^\[[^\]]+\]:?\s*", "", body).strip()
+        body = re.sub(
+            r"^(?:Male|Female|Player|Main)\s*Characters?(?:'s)?\s*[-:]\s*|^Characters?(?:'s)?\s*[-:]\s*",
+            "",
+            body,
+            flags=re.I,
+        ).strip()
+        low_b = body.lower()
+        if not body or "end screen" in low_b:
+            continue
+        if any(
+            skip in low_b
+            for skip in (
+                "settings", "menu", "options", "title screen", "credits",
+                "male character", "female character", "player character", "downtime", "observation",
+            )
+        ):
+            continue
+        if _subtitle_has_mundane_term(low_b):
+            continue
+        parts = [p.strip() for p in body.split(" - ", 1)]
+        head = parts[0]
+        tail = parts[1] if len(parts) > 1 else ""
+        # Prefer punchy tail when the prefix is a generic noun (e.g. "Covered Patio - Engaging NPC in Hand-to-Hand Combat")
+        phrase = head
+        if tail and any(k in tail.lower() for k in excitement_kws) and not any(k in head.lower() for k in excitement_kws):
+            phrase = tail
+        for prefix_strip in (
+            r"^(?:Jason|Lucia)\s*(?:&\s*(?:Jason|Lucia))?\s*[-:]\s*",
+            r"^(?:Engaging NPC in|Engaging Hostiles at|Engaging Enemies|Interacting with|Checking|Walking Through)\s+",
+        ):
+            phrase = re.sub(prefix_strip, "", phrase, flags=re.I).strip()
+        phrase = re.sub(r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b|\bplaythrough\b", "", phrase).strip()
+        for _ in range(2):
+            phrase = re.sub(
+                r"\s+\b(?:from|into|over|by|about|as|while|on|in|at|to|of|for|with|and|or|the|a|an|near|through|under|during)$",
+                "",
+                phrase,
+                flags=re.I,
+            ).strip(" &-,:.")
+        if not phrase:
+            continue
+        score = sum(2 for kw in excitement_kws if kw in low_b)
+        if tail and any(kw in tail.lower() for kw in excitement_kws):
+            score += 1
+        scored.append((score, -idx_c, phrase))
+
+    scored.sort(reverse=True)
+    picks = []
+    for _, _, phr in scored:
+        short_p = phr[:15].rsplit(" ", 1)[0].strip() if len(phr) > 15 else phr
+        short_p = short_p or phr[:15].strip()
+        if short_p and short_p.lower() not in [x.lower() for x in picks]:
+            picks.append(short_p)
+        if len(picks) >= 2:
+            break
+    if len(picks) >= 2:
+        return f"{picks[0]} & {picks[1]}"
+    return picks[0] if picks else ""
+
+
 def synthesize_story_episode_subtitle(
     game_title: str,
     part_num: int,
@@ -866,8 +952,7 @@ def synthesize_story_episode_subtitle(
 ) -> str:
     """
     Synthesizes an authentic, 18-33 character two-beat episode subtitle ('Beat 1 & Beat 2')
-    strictly grounded in the episode's verified chapters and spoken dialogue digest.
-    Zero prior-knowledge speculation, zero unverified plot claims, zero forbidden terms.
+    grounded in the episode's verified chapters and dialogue, prioritizing clickable excitement.
     """
     segments = _load_transcript_segments(video_path, game_title=game_title)
     duration = float(max((s["end"] for s in segments), default=0.0))
@@ -879,13 +964,16 @@ def synthesize_story_episode_subtitle(
     client = genai.Client(api_key=api_key) if api_key else None
 
     prompt = (
-        f"You are writing a YouTube episode subtitle (18 to 33 characters TOTAL, ideally '<Beat 1> & <Beat 2>') "
+        f"You are writing a clickable YouTube episode subtitle (18 to 33 characters TOTAL, ideally '<Beat 1> & <Beat 2>') "
         f"for '{game_title}' Part {part_num}.\n\n"
-        "STRICT TRUTH & ZERO-HALLUCINATION RULES:\n"
+        "STRICT TRUTH & CLICKABLE HOOK RULES:\n"
         "1. Treat training memory or pre-launch rumors as 0% reliable; rely 100% on the VERIFIED CHAPTERS and SPOKEN DIALOGUE DIGEST below.\n"
-        "2. NEVER invent fake mission names, unstated locations, or unstated legal outcomes when an episode features free-form open-world play or conversations (e.g., never claim an inmate was freed when only interviewed; never invent park, swamp, or trailer names unless printed on screen; never use UI menu tabs).\n"
-        "3. NON-MISSION SANDBOX PLAY IS EQUAL VALUE: If this episode highlights cruising/driving, random street world events, police chases, gun shop/garage customization, safehouse renovations/workouts/books, rent collection, or seaplane/boat exploration, celebrate those exact highlights cleanly (e.g., 'Seaplane Run & Safehouse Repairs', 'Gun Shop Mods & Keys Drive', 'Street Commotion & Police Chase').\n"
-        "4. Capture the 2 MOST MEMORABLE verified story or open-world highlights from this specific episode in 18 to 33 characters (including spaces and '&'), crisp Title Case, NO colons, NO quotes, NO part numbers, NEVER use generic filler like 'Character', 'Male Character', 'Female Character', 'Player Character', 'Downtime', or 'Observation', and NEVER use 'walkthrough' or 'playthrough'.\n"
+        "2. NEVER invent fake mission names, unstated locations, or unstated legal outcomes; never use UI menu tabs.\n"
+        "3. CLICKABLE EXCITEMENT FIRST: Pick the 2 MOST EXCITING, CRAZY, OR CURIOSITY-SPARKING verified moments in this episode — "
+        "an unscripted world encounter, wild brawl, shootout, police chase, bizarre NPC/animal encounter, secret collectible/unlock, or story mission "
+        "(it does NOT have to be the main story mission if a wilder world event happened!).\n"
+        "4. STRICT MUNDANE BANLIST: NEVER use 'Game Save', 'Save Slots', 'Text Messages', 'Social Media Browsing', 'Safehouse Life', 'Phone Check', "
+        "'Suburban Porch', 'Suburban Driveway', 'Generic Characters', 'Downtime', 'Observation', 'walkthrough', or 'playthrough'. Use 18-33 chars, crisp Title Case, NO colons or quotes.\n"
         f"5. Must NOT duplicate any previously used subtitle: {used_list}\n\n"
         f"VERIFIED CHAPTERS:\n{chapters_text or '(none)'}\n\n"
         f"SPOKEN DIALOGUE & COMMENTARY DIGEST:\n{dialogue_digest or '(none)'}\n\n"
@@ -910,7 +998,7 @@ def synthesize_story_episode_subtitle(
                 if m_j:
                     parsed = json.loads(m_j.group(0))
                     cand = re.sub(r"\s+", " ", str(parsed.get("subtitle") or "")).strip(" \"':.-")
-                    if cand:
+                    if cand and not _subtitle_has_mundane_term(cand):
                         candidate = cand
                         break
             except GeminiBudgetExceeded:
@@ -919,21 +1007,7 @@ def synthesize_story_episode_subtitle(
                 continue
 
     if not candidate and chapters:
-        # Deterministic fallback from verified non-menu chapters
-        picks = []
-        for ch in chapters:
-            body = re.sub(r"^\d{1,2}:\d{2}(?::\d{2})?\s*[-:]\s*", "", str(ch)).strip()
-            body = re.sub(r"^\[[^\]]+\]:?\s*", "", body).strip()
-            low = body.lower()
-            if any(skip in low for skip in ("settings", "menu", "options", "title screen", "credits")):
-                continue
-            head = body.split(" - ", 1)[0].strip()
-            if head and head.lower() not in [p.lower() for p in picks]:
-                picks.append(head)
-        if len(picks) >= 2:
-            candidate = f"{picks[0][:15].strip()} & {picks[-1][:15].strip()}"
-        elif picks:
-            candidate = picks[0]
+        candidate = _pick_clickable_subtitle_from_chapters(chapters)
 
     candidate = re.sub(r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b|\bplaythrough\b", "", candidate).strip()
     candidate = re.sub(
@@ -953,44 +1027,12 @@ def synthesize_story_episode_subtitle(
             flags=re.I,
         ).strip(" &-,:.")
     low_cand = candidate.lower()
-    has_generic_filler = any(
+    has_generic_filler = _subtitle_has_mundane_term(low_cand) or any(
         g in low_cand
         for g in ("male character", "female character", "player character", "downtime", "observation")
     ) or low_cand in ("character", "characters")
     if (not candidate or has_generic_filler) and chapters:
-        alt_picks = []
-        for ch in chapters:
-            body = re.sub(r"^\d{1,2}:\d{2}(?::\d{2})?\s*[-:]\s*", "", str(ch)).strip()
-            body = re.sub(r"^\[[^\]]+\]:?\s*", "", body).strip()
-            body = re.sub(
-                r"^(?:Male|Female|Player|Main)\s*Characters?(?:'s)?\s*[-:]\s*|^Characters?(?:'s)?\s*[-:]\s*",
-                "",
-                body,
-                flags=re.I,
-            ).strip()
-            low_b = body.lower()
-            if any(
-                skip in low_b
-                for skip in (
-                    "settings", "menu", "options", "title screen", "credits",
-                    "male character", "female character", "player character", "downtime", "observation",
-                )
-            ):
-                continue
-            head = re.sub(r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b|\bplaythrough\b", "", body.split(" - ", 1)[0]).strip()
-            for _ in range(2):
-                head = re.sub(
-                    r"\s+\b(?:from|into|over|by|about|as|while|on|in|at|to|of|for|with|and|or|the|a|an|near|through|under|during)$",
-                    "",
-                    head,
-                    flags=re.I,
-                ).strip(" &-,:.")
-            if head and head.lower() not in [p.lower() for p in alt_picks]:
-                alt_picks.append(head)
-        if len(alt_picks) >= 2:
-            candidate = f"{alt_picks[0][:15].strip()} & {alt_picks[-1][:15].strip()}"
-        elif alt_picks:
-            candidate = alt_picks[0]
+        candidate = _pick_clickable_subtitle_from_chapters(chapters)
         if len(candidate) > 33:
             candidate = candidate[:33].rsplit(" ", 1)[0].rstrip(" &-,:.")
         for _ in range(2):

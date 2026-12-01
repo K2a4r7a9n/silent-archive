@@ -38,7 +38,13 @@ BANNED_GENERIC_SUBTITLES = [
     "combat & tactical engagement",
     "climax encounter & completion",
     "loading: ",
-    "loading screen"
+    "loading screen",
+    "game save",
+    "save slots",
+    "text messages",
+    "social media browsing",
+    "phone check",
+    "checking phone",
 ]
 
 class PreflightAuditGatekeeper:

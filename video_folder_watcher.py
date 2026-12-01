@@ -277,17 +277,19 @@ def run_periodic_health_watchdog() -> dict:
     except Exception:
         pass
 
-    # 2. X API credits backoff
+    # 2. X API credits backoff (skip cleanly when ENABLE_X_AUTO_POST=0)
     try:
-        from twitter_growth_daemon import is_x_credits_depleted
-        if is_x_credits_depleted(write_only=True):
-            issues.append("x_credits_depleted")
-            emit_deduped_health_alert(
-                "x_credits_depleted",
-                "X API Credits Depleted",
-                "X Growth Daemon paused (402 credits_depleted_backoff). Top up X API credits to resume.",
-                cooldown_hours=24.0,
-            )
+        from twitter_publisher import is_x_auto_post_enabled
+        if is_x_auto_post_enabled():
+            from twitter_growth_daemon import is_x_credits_depleted
+            if is_x_credits_depleted(write_only=True):
+                issues.append("x_credits_depleted")
+                emit_deduped_health_alert(
+                    "x_credits_depleted",
+                    "X API Credits Depleted",
+                    "X Growth Daemon paused (402 credits_depleted_backoff). Top up X API credits to resume.",
+                    cooldown_hours=24.0,
+                )
     except Exception:
         pass
 
@@ -328,6 +330,365 @@ def run_periodic_health_watchdog() -> dict:
             pass
 
     return {"status": "warn" if issues else "ok", "issues": issues, "trimmed_logs": trimmed_logs}
+
+
+def drain_pending_metadata_sync(max_updates: int = 10, base_dir: str = BASE_DIR, queue_dir: str = QUEUE_DIR) -> dict:
+    """
+    Quota-safe background drain for `upload_queue/pending_metadata_sync.json`.
+    Pushes cleaned dynamic CHAPTERS descriptions to already-uploaded/scheduled videos via `videos.update`,
+    reserving >= 150 quota units so Shorts and essential reads never starve.
+    """
+    sync_path = os.path.join(queue_dir, "pending_metadata_sync.json")
+    if not os.path.exists(sync_path):
+        return {"updated": 0, "remaining": 0, "skipped_quota": 0}
+    try:
+        with open(sync_path, "r", encoding="utf-8") as sf:
+            items = json.load(sf) or []
+    except Exception:
+        return {"updated": 0, "remaining": 0, "error": "read_failed"}
+    if not items:
+        try:
+            os.remove(sync_path)
+        except Exception:
+            pass
+        return {"updated": 0, "remaining": 0, "skipped_quota": 0}
+
+    from youtube_uploader import sanitize_youtube_description
+
+    ledger = QuotaLedger()
+    updated_count = 0
+    remaining_items = []
+    quota_exhausted = False
+
+    for idx_m, item in enumerate(items):
+        if quota_exhausted or updated_count >= max_updates:
+            remaining_items.extend(items[idx_m:])
+            break
+        vid_id = str(item.get("video_id") or "").strip()
+        pkg_p = item.get("package_path") or ""
+        if pkg_p and not os.path.isabs(pkg_p):
+            pkg_p = os.path.join(base_dir, pkg_p)
+        if not vid_id:
+            continue
+
+        all_rem = ledger.get_all_remaining() or {}
+        eligible = sorted((rem, tname) for tname, rem in all_rem.items() if int(rem) >= 200)
+        if not eligible:
+            quota_exhausted = True
+            remaining_items.extend(items[idx_m:])
+            break
+        tok_rem, tok_name = eligible[0]
+
+        try:
+            pkg_d = {}
+            if pkg_p and os.path.exists(pkg_p):
+                with open(pkg_p, "r", encoding="utf-8") as pf:
+                    pkg_d = json.load(pf) or {}
+            clean_chs = pkg_d.get("chapters") or item.get("chapters") or []
+            ch_text = "\n".join(str(c) for c in clean_chs if str(c).strip())
+            if not ch_text and not pkg_d.get("description"):
+                continue
+
+            yt_svc = get_authenticated_service(preferred_token=os.path.join(base_dir, tok_name))
+            v_resp = yt_svc.videos().list(part="snippet", id=vid_id).execute()
+            ledger.record_usage(tok_name, "list")
+            v_items = v_resp.get("items") or []
+            if not v_items:
+                continue
+            live_snip = v_items[0].get("snippet") or {}
+            live_desc = str(live_snip.get("description") or "")
+
+            if ch_text and "CHAPTERS:\n" in live_desc:
+                new_desc = re.sub(
+                    r"CHAPTERS:\n.*?(?=\n\n(?:👍|🔔|#|$))",
+                    f"CHAPTERS:\n{ch_text}",
+                    live_desc,
+                    flags=re.DOTALL,
+                )
+            else:
+                new_desc = pkg_d.get("description") or live_desc
+            new_desc = sanitize_youtube_description(new_desc, max_bytes=4750)
+
+            if new_desc.strip() == live_desc.strip():
+                updated_count += 1
+                continue
+
+            upd_snip = {
+                "title": live_snip.get("title") or pkg_d.get("title") or "",
+                "categoryId": live_snip.get("categoryId") or "20",
+                "description": new_desc,
+            }
+            if live_snip.get("tags"):
+                upd_snip["tags"] = live_snip["tags"]
+            if live_snip.get("defaultLanguage"):
+                upd_snip["defaultLanguage"] = live_snip["defaultLanguage"]
+
+            yt_svc.videos().update(part="snippet", body={"id": vid_id, "snippet": upd_snip}).execute()
+            ledger.record_usage(tok_name, "update_video")
+            updated_count += 1
+            logger.info(
+                f"🔄 [METADATA SYNC] Pushed cleaned dynamic chapters to YouTube for {item.get('game_title', '')} "
+                f"Part {item.get('part_num', '?')} ({vid_id}) via {tok_name}."
+            )
+        except Exception as ms_err:
+            err_l = str(ms_err).lower()
+            if "quotaexceeded" in err_l or "403" in err_l or "ratelimit" in err_l:
+                quota_exhausted = True
+                remaining_items.extend(items[idx_m:])
+                logger.warning(f"⏸️ [METADATA SYNC] Quota/rate pause ({str(ms_err)[:100]}); {len(remaining_items)} item(s) kept for retry.")
+                break
+            logger.warning(f"⚠️ [METADATA SYNC] Failed for {vid_id} ({str(ms_err)[:100]}); keeping in queue.")
+            remaining_items.append(item)
+
+    if remaining_items:
+        tmp_s = f"{sync_path}.tmp.{os.getpid()}"
+        with open(tmp_s, "w", encoding="utf-8") as sw:
+            json.dump(remaining_items, sw, indent=2)
+        os.replace(tmp_s, sync_path)
+    else:
+        try:
+            if os.path.exists(sync_path):
+                os.remove(sync_path)
+            logger.info("✅ [METADATA SYNC] All queued chapter/description updates synced to YouTube!")
+        except Exception:
+            pass
+    return {"updated": updated_count, "remaining": len(remaining_items), "quota_paused": quota_exhausted}
+
+
+def process_studio_copyright_claims(
+    audit_result: dict | None = None,
+    base_dir: str = BASE_DIR,
+    queue_dir: str = QUEUE_DIR,
+) -> dict:
+    """
+    Persists active YouTube Studio Content ID claims into `logs/copyright_claims_action_queue.json`,
+    emits deduplicated macOS desktop alerts on new claims, and holds unreleased scheduled packages (`copyright_claim_hold=True`).
+    """
+    logs_dir = os.path.join(base_dir, "logs")
+    os.makedirs(logs_dir, exist_ok=True)
+    claims_file = os.path.join(logs_dir, "copyright_claims_action_queue.json")
+    try:
+        queue_map = json.load(open(claims_file, "r", encoding="utf-8")) if os.path.exists(claims_file) else {}
+        if not isinstance(queue_map, dict):
+            queue_map = {}
+    except Exception:
+        queue_map = {}
+
+    claimed_rows = []
+    if isinstance(audit_result, dict):
+        for r in (audit_result.get("claimed") or []):
+            if isinstance(r, dict) and r.get("video_id"):
+                claimed_rows.append(r)
+
+    if os.path.isdir(queue_dir):
+        for qf in sorted(os.listdir(queue_dir)):
+            if not (qf.startswith("package_") and qf.endswith(".json")):
+                continue
+            qp = os.path.join(queue_dir, qf)
+            try:
+                qd = json.load(open(qp, "r", encoding="utf-8")) or {}
+                sa = qd.get("studio_copyright_audit")
+                if isinstance(sa, dict) and sa.get("status") == "claimed":
+                    vid = qd.get("youtube_video_id") or sa.get("video_id")
+                    if vid and not any(c.get("video_id") == vid for c in claimed_rows):
+                        claimed_rows.append({
+                            "video_id": vid,
+                            "package_path": qp,
+                            "game_title": qd.get("game_title", ""),
+                            "part_num": qd.get("part_num"),
+                            "title": qd.get("title", ""),
+                            "claims": sa.get("claims") or [],
+                            "checked_at": sa.get("checked_at", ""),
+                        })
+            except Exception:
+                continue
+
+    now_utc = datetime.now(timezone.utc)
+    newly_added = 0
+    held_scheduled = 0
+
+    for row in claimed_rows:
+        vid = str(row.get("video_id") or "").strip()
+        if not vid:
+            continue
+        is_new = vid not in queue_map
+        pkg_p = row.get("package_path") or ""
+        if not pkg_p and os.path.isdir(queue_dir):
+            for qf in os.listdir(queue_dir):
+                if qf.startswith("package_") and qf.endswith(".json"):
+                    cand_p = os.path.join(queue_dir, qf)
+                    try:
+                        qd_c = json.load(open(cand_p, "r", encoding="utf-8")) or {}
+                        if qd_c.get("youtube_video_id") == vid:
+                            pkg_p = cand_p
+                            break
+                    except Exception:
+                        pass
+
+        pkg_d = {}
+        is_sched_unreleased = False
+        if pkg_p and os.path.exists(pkg_p):
+            try:
+                pkg_d = json.load(open(pkg_p, "r", encoding="utf-8")) or {}
+                sched_s = pkg_d.get("publish_at") or pkg_d.get("scheduled_publish_at") or pkg_d.get("scheduled_iso") or ""
+                if sched_s:
+                    dt_s = datetime.fromisoformat(str(sched_s).replace("Z", "+00:00"))
+                    if dt_s.tzinfo is None:
+                        dt_s = dt_s.replace(tzinfo=timezone.utc)
+                    if dt_s > now_utc:
+                        is_sched_unreleased = True
+            except Exception:
+                pass
+
+        action_needed = "re_shield_before_release" if is_sched_unreleased else "manual_review_or_studio_erase_song"
+        existing = queue_map.get(vid) or {}
+        if existing.get("status") == "resolved":
+            continue
+
+        queue_map[vid] = {
+            "video_id": vid,
+            "game_title": row.get("game_title") or pkg_d.get("game_title", ""),
+            "part_num": row.get("part_num") or pkg_d.get("part_num"),
+            "title": row.get("title") or pkg_d.get("title", ""),
+            "package_path": pkg_p,
+            "detected_at": existing.get("detected_at") or row.get("checked_at") or now_utc.isoformat(),
+            "last_checked_at": row.get("checked_at") or now_utc.isoformat(),
+            "is_scheduled_unreleased": is_sched_unreleased,
+            "claims": row.get("claims") or existing.get("claims") or [],
+            "status": "pending_action",
+            "action_needed": action_needed,
+        }
+        if is_new:
+            newly_added += 1
+            if base_dir == BASE_DIR:
+                emit_deduped_health_alert(
+                    f"copyright_claim_{vid}",
+                    "YouTube Content ID Claim Detected",
+                    f"{queue_map[vid]['title'][:70]} ({vid}) — {action_needed}",
+                    cooldown_hours=24.0,
+                )
+        if is_sched_unreleased and pkg_p and os.path.exists(pkg_p) and not pkg_d.get("copyright_claim_hold"):
+            pkg_d["copyright_claim_hold"] = True
+            pkg_d["copyright_claim_action_needed"] = action_needed
+            tmp_pk = f"{pkg_p}.tmp.{os.getpid()}"
+            with open(tmp_pk, "w", encoding="utf-8") as fw:
+                json.dump(pkg_d, fw, indent=2)
+            os.replace(tmp_pk, pkg_p)
+            held_scheduled += 1
+
+    tmp_cf = f"{claims_file}.tmp.{os.getpid()}"
+    with open(tmp_cf, "w", encoding="utf-8") as cw:
+        json.dump(queue_map, cw, indent=2)
+    os.replace(tmp_cf, claims_file)
+    return {"total_claims": len(queue_map), "newly_added": newly_added, "held_scheduled": held_scheduled, "claims_file": claims_file}
+
+
+def write_daily_pipeline_digest(force: bool = False, base_dir: str = BASE_DIR) -> str | None:
+    """Writes a concise once-daily markdown health summary to `logs/daily_pipeline_digest.md`."""
+    logs_dir = os.path.join(base_dir, "logs")
+    queue_dir = os.path.join(base_dir, "upload_queue")
+    os.makedirs(logs_dir, exist_ok=True)
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    stamp_p = os.path.join(logs_dir, ".daily_digest_date.txt")
+    digest_p = os.path.join(logs_dir, "daily_pipeline_digest.md")
+    if not force and os.path.exists(stamp_p) and os.path.exists(digest_p):
+        try:
+            if open(stamp_p, "r", encoding="utf-8").read().strip() == today_str:
+                return digest_p
+        except Exception:
+            pass
+
+    counts = {"ready_for_upload": 0, "awaiting_complete_package": 0, "uploaded": 0, "failed": 0}
+    if os.path.isdir(queue_dir):
+        for fn in os.listdir(queue_dir):
+            if fn.startswith("package_") and fn.endswith(".json"):
+                try:
+                    st = (json.load(open(os.path.join(queue_dir, fn), "r", encoding="utf-8")) or {}).get("status", "unknown")
+                    if st in counts:
+                        counts[st] += 1
+                except Exception:
+                    pass
+
+    def _json_len(p):
+        if os.path.exists(p):
+            try:
+                v = json.load(open(p, "r", encoding="utf-8"))
+                return len(v) if isinstance(v, (list, dict)) else 0
+            except Exception:
+                return 0
+        return 0
+
+    poster_regen_cnt = _json_len(os.path.join(queue_dir, "pending_poster_regen.json"))
+    meta_sync_cnt = _json_len(os.path.join(queue_dir, "pending_metadata_sync.json"))
+    claims_cnt = _json_len(os.path.join(logs_dir, "copyright_claims_action_queue.json"))
+
+    shorts_ready = 0
+    sh_p = os.path.join(queue_dir, "shorts_schedule.json")
+    if os.path.exists(sh_p):
+        try:
+            sh_data = json.load(open(sh_p, "r", encoding="utf-8"))
+            sh_items = sh_data if isinstance(sh_data, list) else (sh_data.get("shorts") or [])
+            shorts_ready = sum(1 for it in sh_items if it.get("status") in ("ready", "pending", "queued"))
+        except Exception:
+            pass
+
+    gem_today = {}
+    gem_p = os.path.join(logs_dir, "gemini_spend_ledger.json")
+    if os.path.exists(gem_p):
+        try:
+            gem_today = (json.load(open(gem_p, "r", encoding="utf-8")).get("daily") or {}).get(today_str, {})
+        except Exception:
+            pass
+
+    q_lines = []
+    try:
+        for tname, trem in (QuotaLedger().get_all_remaining() or {}).items():
+            q_lines.append(f"- `{tname}`: {trem} units remaining")
+    except Exception:
+        pass
+
+    quarantine_files = []
+    q_root = os.path.join(base_dir, "quarantine")
+    if os.path.isdir(q_root):
+        for root_q, _, files_q in os.walk(q_root):
+            for fq in files_q:
+                if not fq.startswith("."):
+                    quarantine_files.append(os.path.relpath(os.path.join(root_q, fq), base_dir))
+
+    x_status = "enabled"
+    try:
+        from twitter_publisher import is_x_auto_post_enabled
+        x_status = "enabled" if is_x_auto_post_enabled() else "paused (`ENABLE_X_AUTO_POST=0`, local copy still active)"
+    except Exception:
+        pass
+
+    md_lines = [
+        f"# Silent Archive Daily Pipeline Digest ({today_str})",
+        "",
+        f"- Generated: `{datetime.now(timezone.utc).isoformat()}` (PID `{os.getpid()}`)",
+        f"- Long-Form Queue: `ready_for_upload={counts['ready_for_upload']}`, `awaiting_complete_package={counts['awaiting_complete_package']}`, `uploaded={counts['uploaded']}`, `failed={counts['failed']}`",
+        f"- Pending Watercolor Poster Regen: `{poster_regen_cnt}` | Pending YouTube Metadata Sync: `{meta_sync_cnt}`",
+        f"- Shorts Queue Remaining: `{shorts_ready}`",
+        f"- Today Gemini Spend: `${float(gem_today.get('estimated_usd', 0.0)):.4f}` | Images: `{int(gem_today.get('images', 0))}/5` | Calls: `{int(gem_today.get('calls', 0))}`",
+        f"- X/Twitter Auto-Post: {x_status}",
+        f"- Action-Needed Content ID Claims (`logs/copyright_claims_action_queue.json`): `{claims_cnt}`",
+        f"- Quarantined Files (`quarantine/`): `{len(quarantine_files)}`",
+        "",
+        "## YouTube Quota Tokens",
+        *(q_lines or ["- unavailable"]),
+    ]
+    if quarantine_files:
+        md_lines.extend(["", "## Quarantined Files", *[f"- `{qf}`" for qf in quarantine_files[:20]]])
+
+    tmp_d = f"{digest_p}.tmp.{os.getpid()}"
+    with open(tmp_d, "w", encoding="utf-8") as df:
+        df.write("\n".join(md_lines) + "\n")
+    os.replace(tmp_d, digest_p)
+    tmp_st = f"{stamp_p}.tmp.{os.getpid()}"
+    with open(tmp_st, "w", encoding="utf-8") as sf:
+        sf.write(today_str)
+    os.replace(tmp_st, stamp_p)
+    return digest_p
 
 def acquire_instance_lock():
     """Acquires a single-instance file lock using fcntl to prevent duplicate watcher daemons."""
@@ -2388,7 +2749,7 @@ def _process_video_file_impl(video_path):
             f"🛑 [CORRUPTION QUARANTINE] Pre-flight stream health audit failed for '{filename}': {health_msg}\n"
             f"Quarantining file to '{q_dest}'."
         )
-        send_macos_notification("Video Quarantined", f"{filename}: {health_msg}", sound="Basso")
+        emit_deduped_health_alert(f"quarantine_corrupt_{filename}", "Video Quarantined", f"{filename}: {health_msg}", cooldown_hours=24.0)
         try:
             shutil.move(video_path, q_dest)
         except Exception as qe:
@@ -4269,6 +4630,43 @@ def _record_daily_longform_upload() -> None:
         pass
 
 
+def _norm_series_key(game_title: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(game_title or "").lower())
+
+
+def has_unready_earlier_part(game_title: str, part_num: int, queue_dir: str = QUEUE_DIR):
+    """Returns `(True, earliest_blocking_part)` if any earlier episode in the same series is not yet uploaded."""
+    target_key = _norm_series_key(game_title)
+    try:
+        target_part = int(float(part_num or 0))
+    except Exception:
+        return False, None
+    if not target_key or target_part <= 1 or not os.path.isdir(queue_dir):
+        return False, None
+    blocking_parts = []
+    for qf in os.listdir(queue_dir):
+        if not (qf.startswith("package_") and qf.endswith(".json")):
+            continue
+        qp = os.path.join(queue_dir, qf)
+        try:
+            with open(qp, "r", encoding="utf-8") as f:
+                qd = json.load(f) or {}
+            if _norm_series_key(qd.get("game_title", "")) != target_key:
+                continue
+            q_part = int(float(qd.get("part_num") or 999999))
+            if q_part >= target_part:
+                continue
+            if qd.get("youtube_video_id") or qd.get("status") == "uploaded":
+                continue
+            if qd.get("status") in ("awaiting_complete_package", "ready_for_upload", "pending_retry", "failed"):
+                blocking_parts.append(q_part)
+        except Exception:
+            continue
+    if blocking_parts:
+        return True, min(blocking_parts)
+    return False, None
+
+
 def process_staged_package(pkg_path):
     global ACTIVE_TOKEN_NAME
     if not os.path.exists(pkg_path):
@@ -4280,8 +4678,17 @@ def process_staged_package(pkg_path):
         logger.error(f"Failed to read package {pkg_path}: {e}")
         return False
 
-    if pkg.get("status") == "uploaded":
-        logger.info(f"ℹ️ Package {os.path.basename(pkg_path)} already marked uploaded.")
+    if pkg.get("status") == "uploaded" or pkg.get("youtube_video_id"):
+        if pkg.get("youtube_video_id") and pkg.get("status") != "uploaded":
+            pkg["status"] = "uploaded"
+            try:
+                tmp_up = f"{pkg_path}.tmp.{os.getpid()}"
+                with open(tmp_up, "w", encoding="utf-8") as fu:
+                    json.dump(pkg, fu, indent=2)
+                os.replace(tmp_up, pkg_path)
+            except Exception:
+                pass
+        logger.info(f"ℹ️ Package {os.path.basename(pkg_path)} already uploaded (vid={pkg.get('youtube_video_id')}).")
         return True
 
     game_title = pkg.get("game_title", "Game")
@@ -6544,7 +6951,9 @@ def run_watcher_loop():
                                                 pk_d = json.load(f_pk)
                                             pk_d["is_collector_poster"] = True
                                             pk_d["thumbnail_path"] = t_out
-                                            if pk_d.get("status") == "awaiting_complete_package":
+                                            if pk_d.get("youtube_video_id"):
+                                                pk_d["status"] = "uploaded"
+                                            elif pk_d.get("status") == "awaiting_complete_package":
                                                 pk_d["status"] = "ready_for_upload"
                                             with open(pkg_cand, "w") as f_pk_w:
                                                 json.dump(pk_d, f_pk_w, indent=2)
@@ -6585,7 +6994,7 @@ def run_watcher_loop():
                         try:
                             with open(qp) as f_q:
                                 pdata = json.load(f_q)
-                            if pdata.get("status") in ("ready_for_upload", "awaiting_complete_package"):
+                            if pdata.get("status") in ("ready_for_upload", "awaiting_complete_package") and not pdata.get("youtube_video_id"):
                                 sched_sort = pdata.get("scheduled_iso") or pdata.get("scheduled_time") or "9999-12-31T23:59:59Z"
                                 g_sort = pdata.get("game_title") or ""
                                 is_gta_pri = 0 if is_priority_launch_game(g_sort) else 1
@@ -6625,6 +7034,7 @@ def run_watcher_loop():
                             break
                         try:
                             g_item = pdata.get("game_title") or ""
+                            p_item_num = pdata.get("part_num") or 0
                             last_auth_try = float(pdata.get("_last_auth_retry_epoch", 0))
                             if last_auth_try > 0 and (now_epoch - last_auth_try) < 300 and token_mtime < last_auth_try:
                                 continue
@@ -6635,7 +7045,14 @@ def run_watcher_loop():
                                 (last_gk_sig and last_gk_sig == cur_gk_sig) or os.path.getmtime(qp) <= last_gk_fail + 2
                             ):
                                 continue
-                            if pdata.get("status") == "awaiting_complete_package" and pdata.get("is_collector_poster") is False and not is_priority_launch_game(g_item):
+                            if pdata.get("status") == "awaiting_complete_package" and pdata.get("is_collector_poster") is False:
+                                continue
+                            blocked_seq, blocking_pt = has_unready_earlier_part(g_item, p_item_num)
+                            if blocked_seq:
+                                if loop_tick % 30 == 2:
+                                    logger.info(
+                                        f"⏳ [SEQUENTIAL PART GATE] Holding '{qf}' ({g_item} Part {p_item_num}) until earlier Part {blocking_pt} completes & uploads."
+                                    )
                                 continue
                             if not is_priority_launch_game(g_item) and _non_priority_upload_cap_reached():
                                 if (now_epoch - last_non_pri_cap_log_epoch) >= 1800.0:
@@ -6734,47 +7151,67 @@ def run_watcher_loop():
                 except Exception as disp_err:
                     logger.warning(f"Periodic social/poll dispatch notice: {disp_err}")
 
+            # 0a-2b. Periodic metadata chapter sync & daily digest markdown
+            if loop_tick == 1 or loop_tick % 60 == 12:
+                try:
+                    ms_res = drain_pending_metadata_sync(max_updates=15)
+                    if ms_res.get("updated", 0) > 0:
+                        logger.info(f"🔄 [METADATA SYNC] Updated {ms_res['updated']} video(s); remaining={ms_res['remaining']}")
+                except Exception as ms_err:
+                    logger.warning(f"Metadata sync notice: {ms_err}")
+
+            if loop_tick == 1 or loop_tick % 360 == 15:
+                try:
+                    write_daily_pipeline_digest(force=(loop_tick == 1))
+                except Exception as dg_err:
+                    logger.warning(f"Daily pipeline digest notice: {dg_err}")
+
             # 0a-3. Every ~30 minutes (180 ticks), keep X OAuth 2.0 token fresh & run Safe-Max X + TikTok Growth Cycles
             if loop_tick % 180 == 5:
                 try:
-                    from twitter_publisher import get_valid_oauth2_access_token
-                    get_valid_oauth2_access_token()
+                    from twitter_publisher import get_valid_oauth2_access_token, is_x_auto_post_enabled
+                    if is_x_auto_post_enabled():
+                        get_valid_oauth2_access_token()
                 except Exception:
                     pass
 
                 try:
-                    from twitter_growth_daemon import run_x_engagement_cycle
-                    cur_hr = datetime.now().hour
-                    is_spotlight_window = (8 <= cur_hr <= 10) or (12 <= cur_hr <= 14) or (16 <= cur_hr <= 18) or (20 <= cur_hr <= 22)
-                    x_res = run_x_engagement_cycle(
-                        post_spotlight_if_due=is_spotlight_window,
-                        max_likes=2,
-                        max_follows=1,
-                        max_replies=1,
-                        max_reposts=1,
-                    )
-                    if isinstance(x_res, dict) and x_res.get("status") == "credits_depleted_backoff":
-                        if (now_epoch - last_x_depleted_log_epoch) >= 43200.0:
-                            logger.warning("🐦 [X GROWTH DAEMON v5.0] X API credits depleted (402 credits_depleted_backoff) — pausing X engagement logs for 12h.")
-                            last_x_depleted_log_epoch = now_epoch
-                        emit_deduped_health_alert(
-                            "x_credits_depleted",
-                            "X API Credits Depleted",
-                            "X Growth Daemon paused (402 credits_depleted_backoff). Top up X API credits to resume.",
-                            cooldown_hours=24.0,
+                    from twitter_publisher import is_x_auto_post_enabled
+                    if is_x_auto_post_enabled():
+                        from twitter_growth_daemon import run_x_engagement_cycle
+                        cur_hr = datetime.now().hour
+                        is_spotlight_window = (8 <= cur_hr <= 10) or (12 <= cur_hr <= 14) or (16 <= cur_hr <= 18) or (20 <= cur_hr <= 22)
+                        x_res = run_x_engagement_cycle(
+                            post_spotlight_if_due=is_spotlight_window,
+                            max_likes=2,
+                            max_follows=1,
+                            max_replies=1,
+                            max_reposts=1,
                         )
-                    else:
-                        logger.info(f"🐦 [X GROWTH DAEMON v5.0] 30m Safe-Max engagement cycle: {x_res}")
+                        if isinstance(x_res, dict) and x_res.get("status") == "credits_depleted_backoff":
+                            if (now_epoch - last_x_depleted_log_epoch) >= 43200.0:
+                                logger.warning("🐦 [X GROWTH DAEMON v5.0] X API credits depleted (402 credits_depleted_backoff) — pausing X engagement logs for 12h.")
+                                last_x_depleted_log_epoch = now_epoch
+                            emit_deduped_health_alert(
+                                "x_credits_depleted",
+                                "X API Credits Depleted",
+                                "X Growth Daemon paused (402 credits_depleted_backoff). Top up X API credits to resume.",
+                                cooldown_hours=24.0,
+                            )
+                        else:
+                            logger.info(f"🐦 [X GROWTH DAEMON v5.0] 30m Safe-Max engagement cycle: {x_res}")
                 except Exception as x_err:
                     logger.warning(f"30m X growth daemon notice: {x_err}")
 
                 try:
                     from youtube_studio_auditor import audit_recent_scheduled_packages_copyright
                     st_aud = audit_recent_scheduled_packages_copyright(only_unverified=True, max_videos=6, launch_if_closed=False)
+                    cl_res = process_studio_copyright_claims(st_aud)
                     if st_aud.get("audited", 0) > 0:
                         logger.info(
                             f"🛡️ [STUDIO COPYRIGHT AUDITOR] Verified {st_aud.get('clean', 0)}/{st_aud.get('audited', 0)} "
-                            f"scheduled/recent upload(s); active claims={len(st_aud.get('claimed') or [])}"
+                            f"scheduled/recent upload(s); active claims={len(st_aud.get('claimed') or [])} "
+                            f"(action_queue={cl_res.get('total_claims', 0)})"
                         )
                 except Exception as st_aud_err:
                     logger.warning(f"30m YouTube Studio copyright audit notice: {st_aud_err}")
@@ -7312,17 +7749,23 @@ def run_watcher_loop():
                                     f"🛑 [CIRCUIT BREAKER] Quarantined '{filename}' to '{q_fail_dest}' "
                                     f"after {fail_cnt} consecutive failures: {pe}"
                                 )
-                                send_macos_notification(
+                                emit_deduped_health_alert(
+                                    f"quarantine_failed_{filename}",
                                     "Watcher Circuit Breaker",
                                     f"Quarantined {filename} after {fail_cnt} consecutive failures.",
-                                    sound="Basso",
+                                    cooldown_hours=24.0,
                                 )
                             except Exception as qmv_err:
                                 logger.error(f"Circuit breaker quarantine move failed for {filename}: {qmv_err}")
                             file_failure_counts.pop(filepath, None)
                             file_size_history.pop(filepath, None)
                         else:
-                            send_macos_notification("Watcher Processing Error", f"Failed to process {filename} (attempt {fail_cnt}/2): {pe}", sound="Basso")
+                            emit_deduped_health_alert(
+                                f"processing_err_{filename}",
+                                "Watcher Processing Error",
+                                f"Failed to process {filename} (attempt {fail_cnt}/2): {str(pe)[:120]}",
+                                cooldown_hours=1.0,
+                            )
                             file_size_history[filepath] = (current_size, 0)
 
             # Cleanup deleted files from history

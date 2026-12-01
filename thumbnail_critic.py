@@ -290,10 +290,12 @@ def _extract_thumbnail_ocr(image_path):
             rgb = im.convert("RGB")
             w, h = rgb.size
             # Crop strictly inside the 26px #F4F1EA frame so inverted border never creates a black L-box
-            b1 = rgb.crop((45, 45, max(90, int(w * 0.54)), max(90, int(h * 0.19)))).convert("L")
-            b1_bw = b1.point(lambda x: 0 if x >= 185 else 255)
-            b1_s = b1_bw.resize((max(32, int(b1_bw.width * 0.45)), max(24, int(b1_bw.height * 0.45))), Image.Resampling.LANCZOS)
+            b1 = rgb.crop((45, 45, max(90, int(w * 0.56)), max(90, int(h * 0.155)))).convert("L")
+            b1_bw = b1.point(lambda x: 0 if x >= 180 else 255)
+            b1_s = b1_bw.resize((max(32, int(b1_bw.width * 0.5)), max(24, int(b1_bw.height * 0.5))), Image.Resampling.LANCZOS)
             p1_raw = pytesseract.image_to_string(b1_s, config="--psm 7") or ""
+            b1_two_line = rgb.crop((45, 45, max(90, int(w * 0.62)), max(90, int(h * 0.23)))).convert("L").point(lambda x: 0 if x >= 180 else 255)
+            p1b_raw = pytesseract.image_to_string(b1_two_line, config="--psm 6") or ""
 
             b2 = ImageOps.autocontrast(ImageOps.invert(rgb.crop((40, 40, max(90, int(w * 0.64)), max(90, int(h * 0.34)))).convert("L")))
             p2_raw = pytesseract.image_to_string(b2, config="--psm 6") or ""
@@ -303,7 +305,7 @@ def _extract_thumbnail_ocr(image_path):
 
             combined_lines = []
             seen_from_prior_passes = set()
-            for raw_pass in (p1_raw, p2_raw, p3_raw):
+            for raw_pass in (p1_raw, p1b_raw, p2_raw, p3_raw):
                 pass_lines = [ln.strip() for ln in raw_pass.splitlines() if len(ln.strip()) >= 2]
                 pass_keys = set()
                 for ln in pass_lines:

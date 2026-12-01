@@ -174,10 +174,48 @@ def _locate_package_metadata(game_title: str, part_num: int):
     return None
 
 
-def find_or_build_variant_b(game_title, part_num, expected_subtitle: str = ""):
-    """Locates pre-rendered Variant B thumbnail or builds one from upload_queue metadata."""
-    game_clean = game_title.replace(" ", "_").replace(":", "")
+def _find_variant_a_path(game_title: str, part_num: int, meta: dict | None = None) -> str | None:
+    game_clean = game_title.replace(" ", "_").replace(":", "").replace("'", "")
     game_alnum = re.sub(r"[^A-Za-z0-9]+", "_", game_title).strip("_")
+    cands = []
+    if isinstance(meta, dict) and meta.get("thumbnail_path"):
+        cands.append(meta["thumbnail_path"])
+    for g_slug in (game_clean, game_alnum):
+        cands.append(os.path.join(THUMB_DIR, f"thumb_{g_slug}_Part_{part_num}.jpg"))
+    for p in cands:
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
+def _persist_distinct_variant_b_flag(game_title: str, part_num: int, var_b_path: str | None = None):
+    for qf in glob.glob(os.path.join(QUEUE_DIR, "package_*.json")):
+        try:
+            with open(qf, "r", encoding="utf-8") as f:
+                qd = json.load(f) or {}
+            if _norm_sub(qd.get("game_title", "")) == _norm_sub(game_title) and int(float(qd.get("part_num") or -1)) == int(part_num):
+                qd["variant_b_distinct_collector"] = True
+                if var_b_path:
+                    qd["thumbnail_variant_b_path"] = var_b_path
+                tmp_q = f"{qf}.tmp.{os.getpid()}"
+                with open(tmp_q, "w", encoding="utf-8") as fw:
+                    json.dump(qd, fw, indent=2)
+                os.replace(tmp_q, qf)
+                break
+        except Exception:
+            continue
+
+
+def find_or_build_variant_b(game_title, part_num, expected_subtitle: str = "", allow_generate: bool = False):
+    """Locates or generates a genuinely distinct Variant B Watercolor Collector Poster (never cloned/cropped)."""
+    from youtube_studio_auditor import is_valid_distinct_ab_pair
+
+    game_clean = game_title.replace(" ", "_").replace(":", "").replace("'", "")
+    game_alnum = re.sub(r"[^A-Za-z0-9]+", "_", game_title).strip("_")
+    meta = _locate_package_metadata(game_title, part_num)
+    var_a = _find_variant_a_path(game_title, part_num, meta=meta)
+    eff_sub = expected_subtitle or (meta.get("dynamic_subtitle") if isinstance(meta, dict) else "") or ""
+
     candidates = [
         f"thumb_variant_B_{game_clean}_Part_{part_num}.jpg",
         f"thumb_variant_B_{game_alnum}_Part_{part_num}.jpg",
@@ -186,18 +224,55 @@ def find_or_build_variant_b(game_title, part_num, expected_subtitle: str = ""):
     ]
     for c in candidates:
         p = os.path.join(THUMB_DIR, c)
-        if os.path.exists(p) and _variant_b_matches_subtitle(p, expected_subtitle):
-            return p
+        if os.path.exists(p) and _variant_b_matches_subtitle(p, eff_sub):
+            ok_pair, reason = is_valid_distinct_ab_pair(var_a, p, pkg=meta or {"variant_b_distinct_collector": True})
+            if ok_pair:
+                return p
+            print(f"🧹 [CTR WATCHDOG] Rejected non-distinct Variant B '{c}': {reason}")
 
-    meta = _locate_package_metadata(game_title, part_num)
-    if meta:
+    if allow_generate and meta:
         try:
-            from thumbnail_generator import generate_ab_thumbnails
-            res = generate_ab_thumbnails(meta, THUMB_DIR)
-            if res and res.get("variant_b") and os.path.exists(res["variant_b"]):
-                return res["variant_b"]
+            from thumbnail_studio import (
+                generate_distinct_variant_b_poster,
+                compose_studio_thumbnail,
+                save_optimal_jpeg,
+            )
+            baked_b = generate_distinct_variant_b_poster(
+                game_title=game_title,
+                part_num=part_num,
+                subtitle=eff_sub,
+                creation_date=meta.get("creation_date", ""),
+                is_movie=bool(meta.get("is_compilation", False)),
+                chapters=meta.get("chapters") or [],
+                keyframes=meta.get("keyframes") or [],
+            )
+            if baked_b and os.path.exists(baked_b):
+                meta_b = dict(meta)
+                meta_b["variant_b_distinct_collector"] = True
+                res_b = compose_studio_thumbnail(baked_b, meta_b, variant="B")
+                t_out_b = os.path.join(THUMB_DIR, f"thumb_variant_B_{game_clean}_Part_{part_num}.jpg")
+                save_optimal_jpeg(res_b, t_out_b)
+                with open(f"{t_out_b}.meta.json", "w", encoding="utf-8") as mf_b:
+                    json.dump(
+                        {
+                            "game": game_title,
+                            "part": str(part_num),
+                            "subtitle": eff_sub,
+                            "variant": "B",
+                            "distinct_collector_poster": True,
+                        },
+                        mf_b,
+                        indent=2,
+                    )
+                if os.path.exists(t_out_b):
+                    _persist_distinct_variant_b_flag(game_title, part_num, t_out_b)
+                    meta_b["variant_b_distinct_collector"] = True
+                    ok_gen, reason_gen = is_valid_distinct_ab_pair(var_a, t_out_b, pkg=meta_b)
+                    if ok_gen:
+                        return t_out_b
+                    print(f"⚠️ [CTR WATCHDOG] Generated Variant B did not clear distinctness gate: {reason_gen}")
         except Exception as e:
-            print(f"[CTR WATCHDOG] On-the-fly Variant B synthesis note: {e}")
+            print(f"[CTR WATCHDOG] On-demand distinct Variant B generation note: {e}")
 
     return None
 
@@ -357,8 +432,24 @@ def check_and_swap_underperforming_thumbnails(simulate=False, max_swaps=2):
         if part_num is None:
             continue
 
-        var_b = find_or_build_variant_b(game_cand, part_num, expected_subtitle=ep_subtitle)
+        var_b = find_or_build_variant_b(
+            game_cand,
+            part_num,
+            expected_subtitle=ep_subtitle,
+            allow_generate=(not simulate),
+        )
         if not (var_b and os.path.exists(var_b)):
+            continue
+
+        from youtube_studio_auditor import is_valid_distinct_ab_pair
+        meta_cand = _locate_package_metadata(game_cand, part_num) or {"variant_b_distinct_collector": True}
+        var_a_cand = _find_variant_a_path(game_cand, part_num, meta=meta_cand)
+        ok_pair, reason_pair = is_valid_distinct_ab_pair(var_a_cand, var_b, pkg=meta_cand)
+        if not ok_pair:
+            print(
+                f"🛑 [CTR WATCHDOG BLOCKED] Variant B '{var_b}' failed distinct A/B check for '{title}': "
+                f"{reason_pair} — aborting swap!"
+            )
             continue
 
         from thumbnail_critic import audit_thumbnail_integrity

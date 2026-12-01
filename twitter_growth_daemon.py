@@ -26,6 +26,7 @@ from twitter_publisher import (
     publish_tweet,
     _load_env_var,
     is_youtube_video_public,
+    is_x_auto_post_enabled,
     is_x_credits_depleted,
     mark_x_credits_depleted,
     clear_x_credits_depleted,
@@ -1229,6 +1230,8 @@ def run_x_engagement_cycle(post_spotlight_if_due=False, max_likes=2, max_follows
     - Reposts (`POST /retweets`) up to `max_reposts` major announcements/trailers/updates from official gaming companies/studios (up to 6/day).
     - Selectively comments on at most `max_replies` pure-gameplay post when appropriate (up to 10/day).
     """
+    if not is_x_auto_post_enabled():
+        return {"status": "paused_by_config"}
     if is_x_credits_depleted(write_only=True):
         return {"status": "credits_depleted_backoff"}
 

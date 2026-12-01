@@ -1459,6 +1459,101 @@ def run_all_invariant_checks() -> int:
         if ok_ab_flag:
             fail("is_valid_distinct_ab_pair accepted unflagged Variant B!")
 
+    # Sequential Part Gating, Clickable Banlist, CTR Distinct A/B, X Pause Toggle, Claims Queue & Daily Digest
+    import video_folder_watcher as vfw_mod
+    with tempfile.TemporaryDirectory(prefix="sa_seq_claims_") as td_sc:
+        q_td = os.path.join(td_sc, "upload_queue")
+        os.makedirs(q_td, exist_ok=True)
+        p33_p = os.path.join(q_td, "package_Grand_Theft_Auto_VI_Part_33.json")
+        p35_p = os.path.join(q_td, "package_Grand_Theft_Auto_VI_Part_35.json")
+        json.dump({"game_title": "Grand Theft Auto VI", "part_num": 33, "status": "awaiting_complete_package"}, open(p33_p, "w"))
+        json.dump({"game_title": "Grand Theft Auto VI", "part_num": 35, "status": "ready_for_upload"}, open(p35_p, "w"))
+        blocked_seq, blk_pt = vfw_mod.has_unready_earlier_part("Grand Theft Auto VI", 35, queue_dir=q_td)
+        if not blocked_seq or blk_pt != 33:
+            fail(f"has_unready_earlier_part failed to block Part 35 on unready Part 33: {(blocked_seq, blk_pt)}")
+        json.dump({"game_title": "Grand Theft Auto VI", "part_num": 33, "status": "uploaded", "youtube_video_id": "abc12345678"}, open(p33_p, "w"))
+        blocked_after, _ = vfw_mod.has_unready_earlier_part("Grand Theft Auto VI", 35, queue_dir=q_td)
+        if blocked_after:
+            fail("has_unready_earlier_part still blocked Part 35 after Part 33 got youtube_video_id!")
+
+        from datetime import datetime, timezone, timedelta
+        fut_iso = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+        claim_pkg_p = os.path.join(q_td, "package_Test_Game_Part_1.json")
+        json.dump({
+            "game_title": "Test Game",
+            "part_num": 1,
+            "title": "Test Game (Part 1)",
+            "youtube_video_id": "vidClaim001",
+            "publish_at": fut_iso,
+            "studio_copyright_audit": {"status": "claimed", "claims": [{"title": "Track X"}]},
+        }, open(claim_pkg_p, "w"))
+        cl_res = vfw_mod.process_studio_copyright_claims(base_dir=td_sc, queue_dir=q_td)
+        claims_json_p = os.path.join(td_sc, "logs", "copyright_claims_action_queue.json")
+        if cl_res.get("total_claims") != 1 or not os.path.exists(claims_json_p):
+            fail(f"process_studio_copyright_claims failed to persist action queue: {cl_res}")
+        if not json.load(open(claim_pkg_p)).get("copyright_claim_hold"):
+            fail("process_studio_copyright_claims failed to hold future-scheduled claimed package!")
+
+        digest_p = vfw_mod.write_daily_pipeline_digest(force=True, base_dir=td_sc)
+        if not (digest_p and os.path.exists(digest_p)) or "Silent Archive Daily Pipeline Digest" not in open(digest_p).read():
+            fail("write_daily_pipeline_digest failed to write markdown digest!")
+
+    from afk_mission_extractor import _pick_clickable_subtitle_from_chapters
+    picked_sub = _pick_clickable_subtitle_from_chapters([
+        "00:00 - Game Save - Managing Save Slots",
+        "04:00 - Text Messages - Checking Phone",
+        "09:00 - Covered Patio - Engaging NPC in Hand-to-Hand Combat",
+        "15:00 - Stray Animals - Interacting with Labrador Retriever on Porch",
+    ])
+    if not picked_sub or any(b in picked_sub.lower() for b in ("game save", "text messages", "suburban porch")):
+        fail(f"_pick_clickable_subtitle_from_chapters failed mundane filter/ranking: {picked_sub!r}")
+
+    _gk_mundane = PreflightAuditGatekeeper(
+        {
+            "game_title": "Grand Theft Auto VI",
+            "title": "Game Save & Suburban Porch — Grand Theft Auto VI (Part 32)",
+            "chapters": ["00:00 - Opening Scene", "02:00 - Patio Brawl"],
+            "description": "desc",
+            "tags": ["a"] * 5,
+            "thumbnail_path": "",
+        },
+        base_dir=BASE_DIR,
+    )
+    _gk_mundane.audit_title_specificity()
+    if not any("TITLE SPECIFICITY VIOLATION" in f for f in _gk_mundane.critical_failures):
+        fail("PreflightAuditGatekeeper failed to reject mundane 'Game Save' title!")
+
+    import ctr_watchdog as ctr_mod
+    with tempfile.TemporaryDirectory(prefix="sa_ctr_ab_") as td_ctr:
+        orig_th, orig_qd = ctr_mod.THUMB_DIR, ctr_mod.QUEUE_DIR
+        try:
+            ctr_mod.THUMB_DIR = td_ctr
+            ctr_mod.QUEUE_DIR = td_ctr
+            va_p = os.path.join(td_ctr, "thumb_Grand_Theft_Auto_VI_Part_991.jpg")
+            vb_p = os.path.join(td_ctr, "thumb_variant_B_Grand_Theft_Auto_VI_Part_991.jpg")
+            _PILImg.new("RGB", (1920, 1080), (40, 60, 80)).save(va_p, "JPEG", quality=92)
+            _PILImg.new("RGB", (1920, 1080), (40, 60, 80)).save(vb_p, "JPEG", quality=92)
+            json.dump({"game": "Grand Theft Auto VI", "part": "991", "subtitle": "Test Highlight"}, open(f"{vb_p}.meta.json", "w"))
+            if ctr_mod.find_or_build_variant_b("Grand Theft Auto VI", 991, expected_subtitle="Test Highlight", allow_generate=False) is not None:
+                fail("ctr_watchdog.find_or_build_variant_b accepted identical/unflagged Variant B!")
+        finally:
+            ctr_mod.THUMB_DIR, ctr_mod.QUEUE_DIR = orig_th, orig_qd
+
+    import twitter_publisher as tp_mod
+    import twitter_growth_daemon as tgd_mod
+    orig_x_env = os.environ.get("ENABLE_X_AUTO_POST")
+    try:
+        os.environ["ENABLE_X_AUTO_POST"] = "0"
+        if tp_mod.is_x_auto_post_enabled():
+            fail("is_x_auto_post_enabled() returned True when ENABLE_X_AUTO_POST=0!")
+        if tgd_mod.run_x_engagement_cycle().get("status") != "paused_by_config":
+            fail("run_x_engagement_cycle() did not return paused_by_config when ENABLE_X_AUTO_POST=0!")
+    finally:
+        if orig_x_env is None:
+            os.environ.pop("ENABLE_X_AUTO_POST", None)
+        else:
+            os.environ["ENABLE_X_AUTO_POST"] = orig_x_env
+
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Format E2E Fixtures, Per-Episode Budget Cap & Canary Mode")
 
     print("\n" + "=" * 68)
