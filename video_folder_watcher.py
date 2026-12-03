@@ -705,6 +705,103 @@ def write_daily_pipeline_digest(force: bool = False, base_dir: str = BASE_DIR) -
     os.replace(tmp_st, stamp_p)
     return digest_p
 
+def clean_deleted_playlist_items(max_deletes: int = 20, force: bool = False, base_dir: str = BASE_DIR) -> dict:
+    """
+    Once-daily YouTube playlist hygiene pass that removes any `'Deleted video'` / unavailable stubs
+    while preserving at least 1,500 quota units on the selected token.
+    """
+    logs_dir = os.path.join(base_dir, "logs")
+    os.makedirs(logs_dir, exist_ok=True)
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    stamp_p = os.path.join(logs_dir, ".playlist_hygiene_date.txt")
+    if not force and os.path.exists(stamp_p):
+        try:
+            if open(stamp_p, "r", encoding="utf-8").read().strip() == today_str:
+                return {"skipped": "already_ran_today", "deleted": 0}
+        except Exception:
+            pass
+
+    ledger = QuotaLedger()
+    all_rem = ledger.get_all_remaining() or {}
+    if not all_rem:
+        return {"skipped": "no_quota_token", "deleted": 0}
+    best_tok, best_rem = max(all_rem.items(), key=lambda kv: int(kv[1]))
+    if int(best_rem) < 1500:
+        return {"skipped": "low_quota_reserve", "deleted": 0, "remaining": best_rem}
+
+    yt_svc = get_authenticated_service(preferred_token=os.path.join(base_dir, best_tok))
+    if not yt_svc:
+        return {"skipped": "auth_unavailable", "deleted": 0}
+
+    playlists = []
+    ptok = None
+    while True:
+        pr = yt_svc.playlists().list(part="snippet", mine=True, maxResults=50, pageToken=ptok).execute()
+        ledger.record_usage(best_tok, "list")
+        playlists.extend(pr.get("items") or [])
+        ptok = pr.get("nextPageToken")
+        if not ptok:
+            break
+
+    deleted_count = 0
+    cleaned_playlists = []
+    for pl in playlists:
+        if deleted_count >= max_deletes:
+            break
+        pl_id = pl.get("id")
+        pl_title = (pl.get("snippet") or {}).get("title", pl_id)
+        if not pl_id:
+            continue
+        pl_items = []
+        itok = None
+        while True:
+            ir = yt_svc.playlistItems().list(part="snippet,contentDetails", playlistId=pl_id, maxResults=50, pageToken=itok).execute()
+            ledger.record_usage(best_tok, "list")
+            pl_items.extend(ir.get("items") or [])
+            itok = ir.get("nextPageToken")
+            if not itok:
+                break
+        vids = [it["contentDetails"]["videoId"] for it in pl_items if (it.get("contentDetails") or {}).get("videoId")]
+        live_set = set()
+        for i in range(0, len(vids), 50):
+            batch = vids[i:i + 50]
+            if batch:
+                vr = yt_svc.videos().list(part="id", id=",".join(batch)).execute()
+                ledger.record_usage(best_tok, "list")
+                for v in vr.get("items") or []:
+                    if v.get("id"):
+                        live_set.add(v["id"])
+        removed_here = 0
+        for it in pl_items:
+            if deleted_count >= max_deletes:
+                break
+            vid = (it.get("contentDetails") or {}).get("videoId")
+            cur_rem = int((ledger.get_all_remaining() or {}).get(best_tok, 0))
+            if cur_rem < 1500:
+                break
+            if vid and vid not in live_set:
+                try:
+                    yt_svc.playlistItems().delete(id=it["id"]).execute()
+                    ledger.record_usage(best_tok, "delete")
+                    deleted_count += 1
+                    removed_here += 1
+                except Exception as del_err:
+                    logger.warning(f"⚠️ [PLAYLIST HYGIENE] Failed removing {vid} from {pl_title}: {del_err}")
+        if removed_here:
+            cleaned_playlists.append(f"{pl_title} (-{removed_here})")
+
+    try:
+        tmp_st = f"{stamp_p}.tmp.{os.getpid()}"
+        with open(tmp_st, "w", encoding="utf-8") as sf:
+            sf.write(today_str)
+        os.replace(tmp_st, stamp_p)
+    except Exception:
+        pass
+    if deleted_count:
+        logger.info(f"🧹 [PLAYLIST HYGIENE] Removed {deleted_count} deleted video stub(s): {cleaned_playlists}")
+    return {"deleted": deleted_count, "cleaned": cleaned_playlists, "playlists_scanned": len(playlists)}
+
+
 def acquire_instance_lock():
     """Acquires a single-instance file lock using fcntl to prevent duplicate watcher daemons."""
     try:
@@ -7180,6 +7277,12 @@ def run_watcher_loop():
                     write_daily_pipeline_digest(force=(loop_tick == 1))
                 except Exception as dg_err:
                     logger.warning(f"Daily pipeline digest notice: {dg_err}")
+
+            if loop_tick % 360 == 45:
+                try:
+                    clean_deleted_playlist_items(max_deletes=20)
+                except Exception as pl_hyg_err:
+                    logger.warning(f"Daily playlist hygiene notice: {pl_hyg_err}")
 
             # 0a-3. Every ~30 minutes (180 ticks), keep X OAuth 2.0 token fresh & run Safe-Max X + TikTok Growth Cycles
             if loop_tick % 180 == 5:

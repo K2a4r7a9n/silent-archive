@@ -1608,6 +1608,16 @@ def run_all_invariant_checks() -> int:
             else:
                 os.environ["GEMINI_DAILY_IMAGE_CAP"] = orig_img_cap
 
+        # Daily Playlist Hygiene stamp guard (zero network call when already ran today)
+        pl_logs_td = os.path.join(td_ll, "logs")
+        os.makedirs(pl_logs_td, exist_ok=True)
+        today_hyg = datetime.now().strftime("%Y-%m-%d")
+        with open(os.path.join(pl_logs_td, ".playlist_hygiene_date.txt"), "w", encoding="utf-8") as pf:
+            pf.write(today_hyg)
+        hyg_res = vfw_mod.clean_deleted_playlist_items(max_deletes=5, force=False, base_dir=td_ll)
+        if hyg_res.get("skipped") != "already_ran_today":
+            fail(f"clean_deleted_playlist_items did not honor daily stamp file: {hyg_res}")
+
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Format E2E Fixtures, Per-Episode Budget Cap & Canary Mode")
 
     print("\n" + "=" * 68)

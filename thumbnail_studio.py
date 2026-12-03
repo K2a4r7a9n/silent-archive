@@ -3535,25 +3535,26 @@ def compose_studio_thumbnail(raw_keyframe_path, metadata, variant="A"):
     else:
         metadata["is_collector_poster"] = False
         metadata["poster_source"] = "local_fallback_awaiting_watercolor"
-        try:
-            regen_q = os.path.join(BASE_DIR, "upload_queue", "pending_poster_regen.json")
-            os.makedirs(os.path.dirname(regen_q), exist_ok=True)
-            q_items = json.load(open(regen_q)) if os.path.exists(regen_q) else []
-            entry = {
-                "game_title": game_title,
-                "part_num": part_num,
-                "subtitle": subtitle,
-                "creation_date": creation_date,
-                "is_movie": is_movie,
-            }
-            if entry not in q_items:
-                q_items.append(entry)
-                tmp_rq = f"{regen_q}.tmp.{os.getpid()}"
-                with open(tmp_rq, "w") as _qf:
-                    json.dump(q_items, _qf, indent=2)
-                os.replace(tmp_rq, regen_q)
-        except Exception:
-            pass
+        if not metadata.get("_skip_gemini_poster_gen"):
+            try:
+                regen_q = os.path.join(BASE_DIR, "upload_queue", "pending_poster_regen.json")
+                os.makedirs(os.path.dirname(regen_q), exist_ok=True)
+                q_items = json.load(open(regen_q)) if os.path.exists(regen_q) else []
+                entry = {
+                    "game_title": game_title,
+                    "part_num": part_num,
+                    "subtitle": subtitle,
+                    "creation_date": creation_date,
+                    "is_movie": is_movie,
+                }
+                if entry not in q_items:
+                    q_items.append(entry)
+                    tmp_rq = f"{regen_q}.tmp.{os.getpid()}"
+                    with open(tmp_rq, "w") as _qf:
+                        json.dump(q_items, _qf, indent=2)
+                    os.replace(tmp_rq, regen_q)
+            except Exception:
+                pass
     return _render_local_collector_poster(
         chosen_bg_path or raw_keyframe_path,
         metadata,
