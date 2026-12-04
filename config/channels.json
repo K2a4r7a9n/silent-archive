@@ -15,23 +15,23 @@
     },
     "ambience": {
       "name": "The Silent Ambience Archive",
-      "channel_id": null,
+      "channel_id": "UC-sSy5W8LmSA9t0TpMncidQ",
       "tokens": [
         "token_ambience.json"
       ],
-      "enabled": false,
-      "hold_until_authorized": true,
+      "enabled": true,
+      "hold_until_authorized": false,
       "default_no_commentary": true,
       "content_scope": "1-5+ Hour 4K 60FPS World Ambience & Atmospheric Gaming Soundscapes"
     },
     "mobile": {
       "name": "The Silent Mobile Archive",
-      "channel_id": null,
+      "channel_id": "UCq_SQi47_e2wLNxPuiqfiXQ",
       "tokens": [
         "token_mobile.json"
       ],
-      "enabled": false,
-      "hold_until_authorized": true,
+      "enabled": true,
+      "hold_until_authorized": false,
       "default_no_commentary": true,
       "content_scope": "Native 120FPS Mobile & Gacha Gameplay, Boss Clears & Shorts (AFK Journey, PlinkIdle, Clicky Islands)"
     }
