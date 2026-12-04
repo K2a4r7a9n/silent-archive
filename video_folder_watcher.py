@@ -3808,6 +3808,7 @@ def _process_video_file_impl(video_path):
                 base_dir=BASE_DIR,
                 extract_highlights=(os.getenv("INTELLIGENT_EXTRACT_HIGHLIGHTS", "1") == "1"),
                 canary_mode=(os.getenv("INTELLIGENT_HIGHLIGHT_CANARY", "1") == "1"),
+                creation_date=date_badge if is_afk else "",
             )
             intelligent_cut_report = {
                 "status": icut_res.get("status"),
@@ -4402,7 +4403,17 @@ def _process_video_file_impl(video_path):
         except Exception as vo_err:
             logger.warning(f"Voice intro/outro hook notice for {dest_filename}: {vo_err}")
 
-    # 7. Description & Package Assembly (Dynamic Playlist Resolution & Auto-Creation)
+    # 7. Description & Package Assembly (Channel-Scoped Dynamic Playlist Resolution & Branding)
+    from channel_router import (
+        resolve_target_channel,
+        get_channel_playlist_id,
+        save_channel_playlist_id,
+        get_channel_branding_info,
+    )
+    ch_route_pl = resolve_target_channel(game_title=game_title, is_ambiance=bool(is_ambiance), is_short=False, filename=filename)
+    ch_key_pl = ch_route_pl.get("channel_key", "main")
+    ch_brand = get_channel_branding_info(ch_key_pl)
+
     ch_text = "\n".join(chapters)
     target_playlist_id = ""
     reg_path = os.path.join(BASE_DIR, "channel_playlists.json")
@@ -4415,42 +4426,66 @@ def _process_video_file_impl(video_path):
             dyn_playlists = {}
 
     g_low_key = (game_title or "").lower().strip()
-    if is_afk:
-        target_playlist_id = AFK_PLAYLIST_ID
-    elif g_low_key in dyn_playlists and dyn_playlists[g_low_key]:
-        target_playlist_id = dyn_playlists[g_low_key]
-    elif game_title in GAME_SIGNATURES and GAME_SIGNATURES[game_title].get("playlist_id"):
-        target_playlist_id = GAME_SIGNATURES[game_title]["playlist_id"]
+    if ch_key_pl != "main":
+        target_playlist_id = get_channel_playlist_id(ch_key_pl, game_title)
+        if not target_playlist_id and is_allowlisted_game(game_title) and ch_route_pl.get("is_ready"):
+            try:
+                yt_pl_client = get_authenticated_service(
+                    preferred_token=ch_route_pl.get("resolved_token_path"),
+                    expected_channel_id=ch_route_pl.get("channel_id"),
+                )
+                pl_title = f"{game_title} | {'4K 60FPS Ambience' if is_ambiance else 'Native 120FPS No Commentary'}"
+                pl_desc = f"Complete {game_title} archive on {ch_brand['name']}. Pure visuals, zero commentary."
+                pl_resp = yt_pl_client.playlists().insert(
+                    part="snippet,status",
+                    body={
+                        "snippet": {"title": pl_title[:140], "description": pl_desc},
+                        "status": {"privacyStatus": "public"},
+                    },
+                ).execute()
+                target_playlist_id = pl_resp.get("id", "")
+                if target_playlist_id:
+                    save_channel_playlist_id(ch_key_pl, g_low_key or "default", target_playlist_id)
+                    logger.info(f"✨ [DYNAMIC PLAYLIST ENGINE] Auto-created playlist on '{ch_brand['name']}' for '{game_title}': {target_playlist_id}")
+            except Exception as pl_create_err:
+                logger.warning(f"⚠️ Could not auto-create playlist on '{ch_brand['name']}' for '{game_title}' yet ({pl_create_err}).")
     else:
-        for k_pl in sorted(dyn_playlists.keys(), key=len, reverse=True):
-            if k_pl in g_low_key and dyn_playlists[k_pl]:
-                target_playlist_id = dyn_playlists[k_pl]
-                break
+        if is_afk:
+            target_playlist_id = AFK_PLAYLIST_ID
+        elif g_low_key in dyn_playlists and dyn_playlists[g_low_key]:
+            target_playlist_id = dyn_playlists[g_low_key]
+        elif game_title in GAME_SIGNATURES and GAME_SIGNATURES[game_title].get("playlist_id"):
+            target_playlist_id = GAME_SIGNATURES[game_title]["playlist_id"]
+        else:
+            for k_pl in sorted(dyn_playlists.keys(), key=len, reverse=True):
+                if k_pl in g_low_key and dyn_playlists[k_pl]:
+                    target_playlist_id = dyn_playlists[k_pl]
+                    break
 
-    # If this is an allowlisted game with no existing playlist, automatically create a dedicated YouTube playlist
-    if not target_playlist_id and is_allowlisted_game(game_title):
-        try:
-            yt_pl_client = get_authenticated_service()
-            pl_title = f"{game_title} | 4K 60FPS No Commentary Playthrough"
-            pl_desc = (
-                f"Complete {game_title} No Commentary gameplay playthrough and full campaign archive on "
-                f"The Silent Game Archive. Pure gameplay, zero commentary, zero distractions."
-            )
-            pl_resp = yt_pl_client.playlists().insert(
-                part="snippet,status",
-                body={
-                    "snippet": {"title": pl_title[:140], "description": pl_desc},
-                    "status": {"privacyStatus": "public"}
-                }
-            ).execute()
-            target_playlist_id = pl_resp.get("id", "")
-            if target_playlist_id:
-                logger.info(f"✨ [DYNAMIC PLAYLIST ENGINE] Auto-created dedicated YouTube playlist for '{game_title}': {target_playlist_id}")
-                dyn_playlists[g_low_key] = target_playlist_id
-                with open(reg_path, "w") as f_pl_w:
-                    json.dump(dyn_playlists, f_pl_w, indent=2)
-        except Exception as pl_create_err:
-            logger.warning(f"⚠️ Could not auto-create playlist for '{game_title}' yet ({pl_create_err}); will retry on upload.")
+        # If this is an allowlisted game with no existing playlist, automatically create a dedicated YouTube playlist
+        if not target_playlist_id and is_allowlisted_game(game_title):
+            try:
+                yt_pl_client = get_authenticated_service()
+                pl_title = f"{game_title} | 4K 60FPS No Commentary Playthrough"
+                pl_desc = (
+                    f"Complete {game_title} No Commentary gameplay playthrough and full campaign archive on "
+                    f"The Silent Game Archive. Pure gameplay, zero commentary, zero distractions."
+                )
+                pl_resp = yt_pl_client.playlists().insert(
+                    part="snippet,status",
+                    body={
+                        "snippet": {"title": pl_title[:140], "description": pl_desc},
+                        "status": {"privacyStatus": "public"}
+                    }
+                ).execute()
+                target_playlist_id = pl_resp.get("id", "")
+                if target_playlist_id:
+                    logger.info(f"✨ [DYNAMIC PLAYLIST ENGINE] Auto-created dedicated YouTube playlist for '{game_title}': {target_playlist_id}")
+                    dyn_playlists[g_low_key] = target_playlist_id
+                    with open(reg_path, "w") as f_pl_w:
+                        json.dump(dyn_playlists, f_pl_w, indent=2)
+            except Exception as pl_create_err:
+                logger.warning(f"⚠️ Could not auto-create playlist for '{game_title}' yet ({pl_create_err}); will retry on upload.")
 
     # Extract top distinct combat/boss/mode highlights + complete episode modes breakdown
     modes_info = build_episode_modes_breakdown(game_title, chapters, subtitle=subtitle)
@@ -4530,13 +4565,13 @@ def _process_video_file_impl(video_path):
     if is_ambiance:
         amb_hrs = max(1, int(round(dur / 3600.0)))
         description = (
-            f"{desc_game} {subtitle} — uncut {desc_format} world ambience soundscape & time-lapse on @thesilentgamearchive.\n"
+            f"{desc_game} {subtitle} — uncut {desc_format} world ambience soundscape & time-lapse on {ch_brand['handle_or_name']}.\n"
             f"Recorded as a continuous {amb_hrs}-hour uninterrupted atmospheric session ideal for sleep, study, focus, "
             f"or relaxing background immersion with zero voiceover commentary.\n\n"
             f"CHAPTERS:\n{ch_text}\n\n"
             f"📂 Binge the Full {desc_game} Series Playlist: https://www.youtube.com/playlist?list={target_playlist_id}\n"
             f"👍 Drop a Like & let us know which scenic spot you'd love to see next in the Ambience Archive!\n"
-            f"🔔 Subscribe to The Silent Game Archive for daily {desc_format} releases: https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1\n\n"
+            f"🔔 Subscribe to {ch_brand['name']} for daily {desc_format} releases: {ch_brand['subscribe_url']}\n\n"
             f"{hashtags} #Ambience #GamingAmbience #Relaxing #NoCommentary"
         )
     elif has_live_commentary:
@@ -4561,7 +4596,7 @@ def _process_video_file_impl(video_path):
             f"{modes_section}"
             f"CHAPTERS:\n{ch_text}\n\n"
             f"👍 Drop a Like & comment your {live_cta_topic} from {subtitle} to support the archive!\n"
-            f"🔔 Subscribe to The Silent Game Archive for daily {desc_format} releases: https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1\n\n"
+            f"🔔 Subscribe to {ch_brand['name']} for daily {desc_format} releases: {ch_brand['subscribe_url']}\n\n"
             f"{hashtags}"
         )
     else:
@@ -4586,7 +4621,7 @@ def _process_video_file_impl(video_path):
             f"{modes_section}"
             f"CHAPTERS:\n{ch_text}\n\n"
             f"👍 Drop a Like & comment your favorite moment from {subtitle} to support the archive!\n"
-            f"🔔 Subscribe to The Silent Game Archive for daily {desc_format} releases: https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1\n\n"
+            f"🔔 Subscribe to {ch_brand['name']} for daily {desc_format} releases: {ch_brand['subscribe_url']}\n\n"
             f"{hashtags}"
         )
 
@@ -4595,8 +4630,7 @@ def _process_video_file_impl(video_path):
     description = sanitize_youtube_description(description, max_bytes=4750)
     tag_list = sanitize_youtube_tags(tag_list)
 
-    from channel_router import resolve_target_channel
-    ch_route = resolve_target_channel(game_title=game_title, is_ambiance=bool(is_ambiance), is_short=False, filename=filename)
+    ch_route = ch_route_pl
 
     pkg = {
         "video_file": dest_path,

@@ -20,6 +20,7 @@ from typing import Optional, Tuple
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CHANNELS_CONFIG_PATH = os.path.join(BASE_DIR, "config", "channels.json")
+DEFAULT_CHANNEL_PLAYLISTS_PATH = os.path.join(BASE_DIR, "config", "channel_playlists_by_channel.json")
 SILENT_ARCHIVE_CHANNEL_ID = "UCGZKYQYDbCg-xtUVYyShO-A"
 
 MOBILE_GAME_KEYWORDS = (
@@ -220,3 +221,118 @@ def bind_channel_metadata(
         json.dump(cfg, f, indent=2)
     os.replace(tmp_p, cfg_p)
     return entry
+
+
+def load_channel_playlists(playlists_path: Optional[str] = None) -> dict:
+    """Loads per-channel playlist mappings from `config/channel_playlists_by_channel.json`."""
+    p_path = playlists_path or DEFAULT_CHANNEL_PLAYLISTS_PATH
+    if not os.path.exists(p_path):
+        return {"mobile": {}, "ambience": {}}
+    try:
+        with open(p_path, "r", encoding="utf-8") as f:
+            data = json.load(f) or {}
+        if not isinstance(data, dict):
+            return {"mobile": {}, "ambience": {}}
+        return data
+    except Exception:
+        return {"mobile": {}, "ambience": {}}
+
+
+def save_channel_playlist_id(
+    channel_key: str,
+    game_key: str,
+    playlist_id: str,
+    playlists_path: Optional[str] = None,
+) -> dict:
+    """Atomically stores a per-channel playlist ID in `config/channel_playlists_by_channel.json`."""
+    p_path = playlists_path or DEFAULT_CHANNEL_PLAYLISTS_PATH
+    data = load_channel_playlists(playlists_path=p_path)
+    ch_map = dict(data.get(channel_key) or {})
+    g_norm = str(game_key or "").strip().lower()
+    if g_norm and playlist_id:
+        ch_map[g_norm] = str(playlist_id).strip()
+    data[channel_key] = ch_map
+    os.makedirs(os.path.dirname(os.path.abspath(p_path)), exist_ok=True)
+    tmp_p = f"{p_path}.tmp.{os.getpid()}"
+    with open(tmp_p, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp_p, p_path)
+    return data
+
+
+def get_channel_playlist_id(
+    channel_key: str,
+    game_title: str = "",
+    highlight_category: Optional[str] = None,
+    playlists_path: Optional[str] = None,
+    base_dir: Optional[str] = None,
+) -> str:
+    """
+    Returns the playlist ID for `(channel_key, game_title)` without cross-contaminating
+    non-main channels with main-channel playlist IDs.
+    """
+    eff_base = base_dir or BASE_DIR
+    g_low = str(game_title or "").strip().lower()
+    cat_low = str(highlight_category or "").strip().lower()
+
+    if channel_key == "main":
+        reg_p = os.path.join(eff_base, "channel_playlists.json")
+        if os.path.exists(reg_p):
+            try:
+                dyn = json.load(open(reg_p, "r", encoding="utf-8")) or {}
+                if g_low in dyn and dyn[g_low]:
+                    return str(dyn[g_low])
+                for k in sorted(dyn.keys(), key=len, reverse=True):
+                    if k and k in g_low and dyn[k]:
+                        return str(dyn[k])
+            except Exception:
+                pass
+        return ""
+
+    by_ch = load_channel_playlists(playlists_path=playlists_path)
+    ch_map = by_ch.get(channel_key) or {}
+    if not isinstance(ch_map, dict) or not ch_map:
+        return ""
+
+    if "afk journey" in g_low and cat_low:
+        if cat_low in ("dream_realm", "primal_lord", "boss") and ch_map.get("afk journey dream realm"):
+            return str(ch_map["afk journey dream realm"])
+        if cat_low in ("dura_trials", "legend_trial", "phantimal_stage", "afk_stage") and ch_map.get("afk journey trials"):
+            return str(ch_map["afk journey trials"])
+
+    if g_low in ch_map and ch_map[g_low]:
+        return str(ch_map[g_low])
+    for k in sorted(ch_map.keys(), key=len, reverse=True):
+        if k and k != "default" and k in g_low and ch_map[k]:
+            return str(ch_map[k])
+    return str(ch_map.get("default") or "")
+
+
+def get_channel_branding_info(
+    channel_key: str,
+    config_path: Optional[str] = None,
+) -> dict:
+    """Returns canonical display name, channel URL, handle/label, and subscribe URL for a channel."""
+    cfg = load_channels_config(config_path=config_path)
+    ent = (cfg.get("channels") or {}).get(channel_key) or {}
+    ch_id = str(ent.get("channel_id") or "").strip()
+    name = str(ent.get("name") or "The Silent Game Archive").strip()
+
+    if channel_key == "main":
+        return {
+            "channel_key": "main",
+            "name": name,
+            "channel_id": ch_id or SILENT_ARCHIVE_CHANNEL_ID,
+            "channel_url": "https://www.youtube.com/@thesilentgamearchive",
+            "subscribe_url": "https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1",
+            "handle_or_name": "@thesilentgamearchive",
+        }
+    ch_url = f"https://www.youtube.com/channel/{ch_id}" if ch_id else "https://www.youtube.com"
+    return {
+        "channel_key": channel_key,
+        "name": name,
+        "channel_id": ch_id,
+        "channel_url": ch_url,
+        "subscribe_url": f"{ch_url}?sub_confirmation=1",
+        "handle_or_name": name,
+    }

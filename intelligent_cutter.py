@@ -32,16 +32,24 @@ PROTECTED_STORY_KEYWORDS = (
     "mission", "quest", "boss", "heist", "story", "cutscene", "dialogue",
     "talk", "conversation", "character", "secret", "encounter", "brawl",
     "ambush", "shootout", "chase", "escape", "collectible", "easter egg",
-    "unlock", "trial", "tower", "dream realm", "guild", "alliance",
-    "patch notes", "redeem", "finale", "climax", "raid", "contract",
-    "job", "gig", "event", "rescue", "infiltration", "showdown", "duel",
-    "arena", "phoneme", "intro", "opening", "epilogue", "banter", "patrol",
+    "unlock", "trial", "dura", "legend trial", "tower", "dream realm",
+    "phantimal", "afk stage", "primal lord", "honor duel", "labyrinth",
+    "hero showcase", "guild", "alliance", "patch notes", "redeem", "finale",
+    "climax", "raid", "contract", "job", "gig", "event", "rescue",
+    "infiltration", "showdown", "duel", "arena", "phoneme", "intro",
+    "opening", "epilogue", "banter", "patrol",
 )
 
 FILLER_MENU_KEYWORDS = (
     "menu", "settings", "pause", "loading", "inventory", "wardrobe",
     "barber", "save slot", "game save", "afk", "idle", "map screen",
     "shopping", "browsing store", "text messages", "phone check", "gear & customizing",
+)
+
+AFK_CHORE_FILLER_KEYWORDS = (
+    "claim all", "claiming rewards", "daily chest", "tavern", "noble path",
+    "store refresh", "equipment forge", "affinity", "red dot", "daily routine",
+    "rewards screen", "sweep complete", "auto battle cleared",
 )
 
 
@@ -172,14 +180,17 @@ def classify_timeline_segments(
             # Even 1 spoken line during travel/driving can carry character story context
             has_story_dialogue = True
 
+        is_afk_game = "afk journey" in str(game_title or "").lower()
         is_mission_or_story = any(k in lbl_low for k in PROTECTED_STORY_KEYWORDS)
         is_explicit_filler = any(k in lbl_low for k in FILLER_MENU_KEYWORDS)
+        if is_afk_game and any(ak in lbl_low for ak in AFK_CHORE_FILLER_KEYWORDS):
+            is_explicit_filler = True
         motion_score = _motion_for_interval(s, e, motion_windows)
 
         # Protect first 8s & last 8s of the video for smooth studio framing
         near_edges = (s < 8.0 and e <= 16.0) or (e > dur - 8.0 and s >= dur - 16.0)
 
-        if is_mission_or_story:
+        if is_mission_or_story and not (is_afk_game and is_explicit_filler):
             decision = "KEEP_PROTECTED"
             reason = "mission_or_story_chapter"
         elif has_story_dialogue:
@@ -354,31 +365,52 @@ def discover_standalone_highlights(
     game_title: str = "",
     res_label: str = "1440p 60FPS",
     has_live_commentary: bool = False,
-    min_dur_sec: float = 120.0,
-    max_dur_sec: float = 600.0,
+    min_dur_sec: Optional[float] = None,
+    max_dur_sec: Optional[float] = None,
+    creation_date: str = "",
 ) -> List[dict]:
     """
-    Finds discrete 2–10 minute standalone Missions, Boss Fights, Secret Guides,
-    Random Encounters, and Collectibles suitable for Search/Browse standalone uploads
-    (strictly NO 'Part X' prefix and 0 forbidden terms).
+    Finds discrete standalone highlights suitable for Search/Browse uploads
+    (strictly NO 'Part X' prefix and 0 forbidden terms):
+    - AAA Games: 2–10 min Missions, Boss Fights, Secrets, Encounters, Collectibles (up to 3).
+    - AFK Journey: 45s–6 min Dream Realm Bosses, Dura's Trials, Legend Trials,
+      Phantimal/AFK Stages, Hero Showcases, Redeem Codes, Patch Notes (up to 6).
     """
     dur = max(0.0, float(duration_sec or 0.0))
-    if dur < min_dur_sec:
+    is_afk = "afk journey" in str(game_title or "").lower()
+    eff_min = float(min_dur_sec if min_dur_sec is not None else (45.0 if is_afk else 120.0))
+    eff_max = float(max_dur_sec if max_dur_sec is not None else (360.0 if is_afk else 600.0))
+    max_clips = 6 if is_afk else 3
+
+    if dur < eff_min:
         return []
     ivs = _parse_chapter_intervals(chapters, dur)
     speech_norm = _normalize_speech_segments(speech_segments)
 
-    cat_map = [
-        ("boss", ("boss", "showdown", "duel", "dream realm")),
-        ("secret", ("secret", "easter egg", "hidden", "mystery", "mysterious")),
-        ("collectible", ("collectible", "unlock", "artifact", "relic", "trophy")),
-        ("encounter", ("encounter", "brawl", "ambush", "shootout", "chase", "patrol", "world event")),
-        ("mission", ("mission", "quest", "heist", "contract", "raid", "trial", "rescue", "infiltration")),
-    ]
+    if is_afk:
+        cat_map = [
+            ("dream_realm", ("dream realm", "primal lord", "boss")),
+            ("dura_trials", ("dura",)),
+            ("legend_trial", ("legend trial", "tower")),
+            ("phantimal_stage", ("phantimal", "afk stage", "stage ")),
+            ("honor_duel", ("honor duel", "labyrinth", "arena", "clashfronts")),
+            ("hero_showcase", ("hero", "showcase", "paragon", "ascension")),
+            ("redeem_codes", ("redeem", "code")),
+            ("patch_notes", ("patch notes", "update", "guild", "alliance")),
+        ]
+    else:
+        cat_map = [
+            ("boss", ("boss", "showdown", "duel", "dream realm")),
+            ("secret", ("secret", "easter egg", "hidden", "mystery", "mysterious")),
+            ("collectible", ("collectible", "unlock", "artifact", "relic", "trophy")),
+            ("encounter", ("encounter", "brawl", "ambush", "shootout", "chase", "patrol", "world event")),
+            ("mission", ("mission", "quest", "heist", "contract", "raid", "trial", "rescue", "infiltration")),
+        ]
     comm_label = "Live Commentary" if has_live_commentary else "No Commentary"
     g_clean = str(game_title or "Gameplay").strip()
     for fb in FORBIDDEN_TERMS:
         g_clean = re.sub(rf"(?i)\b{re.escape(fb)}s?\b", "Gameplay", g_clean)
+    date_tag = f" ({creation_date.strip()})" if (is_afk and creation_date and creation_date.strip()) else ""
 
     candidates = []
     for iv in ivs:
@@ -386,6 +418,8 @@ def discover_standalone_highlights(
         lbl = _clean_highlight_label(iv["label"])
         lbl_low = lbl.lower()
         if not lbl or any(fk in lbl_low for fk in FILLER_MENU_KEYWORDS):
+            continue
+        if is_afk and any(ak in lbl_low for ak in AFK_CHORE_FILLER_KEYWORDS):
             continue
         matched_cat = None
         for cat_name, kws in cat_map:
@@ -396,21 +430,26 @@ def discover_standalone_highlights(
             continue
 
         seg_dur = e - s
-        if seg_dur < min_dur_sec:
+        if seg_dur < eff_min:
             continue
-        clip_end = min(dur, s + max_dur_sec) if seg_dur > max_dur_sec else e
-        # Avoid cutting mid-sentence at start/end of standalone highlight
+        clip_end = min(dur, s + eff_max) if seg_dur > eff_max else e
         safe_ivs = ensure_zero_mid_sentence_cuts([(s, clip_end)], speech_norm, dur, pad_sec=1.5)
         clip_s, clip_e = safe_ivs[0]
-        if (clip_e - clip_s) > max_dur_sec + 25.0:
-            clip_e = clip_s + max_dur_sec
-        if (clip_e - clip_s) < min_dur_sec:
+        if (clip_e - clip_s) > eff_max + 25.0:
+            clip_e = clip_s + eff_max
+        if (clip_e - clip_s) < eff_min:
             continue
 
-        title_candidate = f"{lbl} — {g_clean} ({res_label} {comm_label})"
+        if is_afk:
+            title_candidate = f"{g_clean} — {lbl}{date_tag} | 120FPS {comm_label}"
+        else:
+            title_candidate = f"{lbl} — {g_clean} ({res_label} {comm_label})"
         if len(title_candidate) > 100:
-            max_lbl = max(18, 100 - len(f" — {g_clean} ({res_label} {comm_label})"))
-            title_candidate = f"{lbl[:max_lbl].rstrip(' -–:')} — {g_clean} ({res_label} {comm_label})"[:100]
+            suffix = f"{date_tag} | 120FPS {comm_label}" if is_afk else f" ({res_label} {comm_label})"
+            prefix = f"{g_clean} — " if is_afk else ""
+            tail = "" if is_afk else f" — {g_clean}"
+            max_lbl = max(16, 100 - len(prefix) - len(tail) - len(suffix))
+            title_candidate = f"{prefix}{lbl[:max_lbl].rstrip(' -–:')}{tail}{suffix}"[:100]
 
         candidates.append({
             "category": matched_cat,
@@ -421,15 +460,18 @@ def discover_standalone_highlights(
             "title": title_candidate,
         })
 
-    # Dedupe overlapping highlights, preferring boss/secret/encounter/collectible/mission order
-    prio_rank = {"boss": 0, "secret": 1, "encounter": 2, "collectible": 3, "mission": 4}
+    prio_rank = {
+        "dream_realm": 0, "dura_trials": 1, "legend_trial": 2, "phantimal_stage": 3,
+        "redeem_codes": 4, "hero_showcase": 5, "honor_duel": 6, "patch_notes": 7,
+        "boss": 0, "secret": 1, "encounter": 2, "collectible": 3, "mission": 4,
+    }
     candidates.sort(key=lambda c: (prio_rank.get(c["category"], 9), c["start_sec"]))
     accepted = []
     for cand in candidates:
         if any(not (cand["end_sec"] <= a["start_sec"] + 10.0 or cand["start_sec"] >= a["end_sec"] - 10.0) for a in accepted):
             continue
         accepted.append(cand)
-        if len(accepted) >= 3:
+        if len(accepted) >= max_clips:
             break
     accepted.sort(key=lambda c: c["start_sec"])
     return accepted
@@ -720,6 +762,7 @@ def run_intelligent_both_mode(
     base_dir: Optional[str] = None,
     extract_highlights: bool = True,
     canary_mode: bool = True,
+    creation_date: str = "",
 ) -> dict:
     """
     End-to-end "Both" Mode orchestrator:
@@ -752,6 +795,7 @@ def run_intelligent_both_mode(
         game_title=game_title,
         res_label=res_label,
         has_live_commentary=has_live_commentary,
+        creation_date=creation_date,
     )
 
     highlights_out = []

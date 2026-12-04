@@ -1736,8 +1736,49 @@ def run_all_invariant_checks() -> int:
         for banned_tok in ("drawbox", "arial", "helvetica"):
             if banned_tok in sr_src.lower():
                 fail(f"shorts_renderer.py contains banned token {banned_tok!r}!")
-        for helper_rel in (os.path.join("scripts", "auth_channel.py"), os.path.join("scripts", "customize_channels.py")):
+        for helper_rel in (
+            os.path.join("scripts", "auth_channel.py"),
+            os.path.join("scripts", "customize_channels.py"),
+            os.path.join("scripts", "setup_channel_playlists.py"),
+        ):
             compile(open(os.path.join(BASE_DIR, helper_rel), encoding="utf-8").read(), helper_rel, "exec")
+
+        # Per-Channel Playlists & AFK Journey Both-Mode (45s-6m Standalone Boss/Trial/Stage + Chore Trimming)
+        mob_pl_afk = cr_mod.get_channel_playlist_id("mobile", "AFK Journey")
+        if not mob_pl_afk or mob_pl_afk == "PLfbXkLd7HSzY":
+            fail(f"Mobile channel playlist for AFK Journey missing or collided with main: {mob_pl_afk!r}")
+        afk_sh_url = shorts_manager.get_playlist_url("AFK Journey")
+        if mob_pl_afk not in afk_sh_url:
+            fail(f"shorts_manager.get_playlist_url('AFK Journey') did not resolve to Mobile playlist {mob_pl_afk}: {afk_sh_url!r}")
+        afk_copy_ch = shorts_manager.build_varied_short_copy(
+            "AFK Journey", "Dream Realm Marshtoad Clear", part_num=103, creation_date="DEC 4", seed_key="mob_brand_unit"
+        )
+        if "thesilentgamearchive" in afk_copy_ch["desc"].lower():
+            fail(f"AFK Journey Short copy still references @thesilentgamearchive instead of Mobile channel: {afk_copy_ch['desc']!r}")
+
+        afk_chaps = [
+            "00:00 - Dream Realm Marshtoad Boss Clear",
+            "01:05 - Daily Chest & Claim All Rewards Screen",
+            "01:55 - Legend Trial Tower of Light Floor 110",
+            "03:15 - Phantimal Stage 140 Boss Push",
+            "04:25 - Redeem Codes & Patch Notes Check",
+        ]
+        afk_mot = [
+            {"start": 65.0, "end": 115.0, "score": 10.0},
+            {"start": 115.0, "end": 265.0, "score": 70.0},
+            {"start": 265.0, "end": 325.0, "score": 45.0},
+        ]
+        afk_plan = ic_mod.classify_timeline_segments(325.0, chapters=afk_chaps, speech_segments=[], motion_windows=afk_mot, game_title="AFK Journey")
+        afk_by_lbl = {s["label"]: s["decision"] for s in afk_plan["segments"]}
+        if (
+            afk_by_lbl.get("Daily Chest & Claim All Rewards Screen") != "CUT_FILLER"
+            or afk_by_lbl.get("Dream Realm Marshtoad Boss Clear") != "KEEP_PROTECTED"
+            or afk_by_lbl.get("Legend Trial Tower of Light Floor 110") != "KEEP_PROTECTED"
+        ):
+            fail(f"AFK Both-Mode chore trim / mode protection unexpected: {afk_by_lbl}")
+        afk_hls = ic_mod.discover_standalone_highlights(325.0, chapters=afk_chaps, game_title="AFK Journey", creation_date="DEC 4")
+        if len(afk_hls) != 4 or any("part " in h["title"].lower() or "(dec 4)" not in h["title"].lower() or any(fb in h["title"].lower() for fb in FORBIDDEN) for h in afk_hls):
+            fail(f"AFK Journey standalone 45s-6m highlight extraction failed: {afk_hls}")
 
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Channel Router, Story-Aware Intelligent Cutter, Thumbnail Showdown & Peak-First Shorts")
 

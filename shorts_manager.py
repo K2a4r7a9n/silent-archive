@@ -57,7 +57,19 @@ PLAYLIST_MAP = {
     "gta 6": "https://www.youtube.com/playlist?list=PLS0Rl7paVxB0",
 }
 
-def get_playlist_url(game_title):
+def get_playlist_url(game_title, channel_key=None):
+    try:
+        from channel_router import resolve_target_channel, get_channel_playlist_id, get_channel_branding_info
+        eff_ch = channel_key or resolve_target_channel(game_title=game_title, is_short=True).get("channel_key", "main")
+        if eff_ch and eff_ch != "main":
+            ch_pl_id = get_channel_playlist_id(eff_ch, game_title)
+            if ch_pl_id:
+                return f"https://www.youtube.com/playlist?list={ch_pl_id}"
+            ch_brand = get_channel_branding_info(eff_ch)
+            return f"{ch_brand['channel_url']}/playlists"
+    except Exception:
+        pass
+
     gt = (game_title or "").lower()
     reg_path = os.path.join(BASE_DIR, "channel_playlists.json")
     if os.path.exists(reg_path):
@@ -684,13 +696,24 @@ def build_varied_short_copy(
     gm_full = (game_title or "Gaming").strip()
     gm_short = _short_game_alias(gm_full)
     is_afk = "afk journey" in gm_full.lower()
+    try:
+        from channel_router import resolve_target_channel, get_channel_branding_info
+        ch_route = resolve_target_channel(game_title=gm_full, is_short=True)
+        ch_key = ch_route.get("channel_key", "main")
+        ch_brand = get_channel_branding_info(ch_key)
+    except Exception:
+        ch_key = "main"
+        ch_brand = {
+            "name": "The Silent Game Archive",
+            "handle_or_name": "@thesilentgamearchive",
+        }
     m = _sanitize_short_moment_text(moment_label, gm_full)
     c_date = str(creation_date or "").strip()
     q_badge = str(quality_badge or "").strip() or (
         "Native Mobile 120FPS" if is_afk else ("1440p 60FPS" if "grand theft auto" in gm_full.lower() else "4K 60FPS")
     )
     q_short = "120FPS" if "120fps" in q_badge.lower() else ("1440p 60FPS" if "1440p" in q_badge.lower() else ("1080p" if "1080p" in q_badge.lower() else "4K 60FPS"))
-    pl_url = playlist_url or get_playlist_url(gm_full)
+    pl_url = playlist_url or get_playlist_url(gm_full, channel_key=ch_key)
     cat_l = str(category or "world_event").strip().lower()
 
     cat_openers = {
@@ -806,10 +829,13 @@ def build_varied_short_copy(
     hook_or_scene = clean_hook if clean_hook else f"Zero-cut {m.lower()} sequence captured straight from {gm_full}{part_tag}."
     date_note = f" Recorded {c_date}." if (is_afk and c_date) else ""
 
+    ch_handle = ch_brand.get("handle_or_name") or "The Silent Game Archive"
+    ch_display = ch_brand.get("name") or "The Silent Game Archive"
+
     d_pool = [
         (
             "desc_01_direct_hook",
-            f"{hook_or_scene}\n\nCaptured in {q_badge} ({mode_lbl}) on @thesilentgamearchive.{date_note}\n\n{ep_line}{pl_label}\n{pl_url}\n\n{hashtags_str}",
+            f"{hook_or_scene}\n\nCaptured in {q_badge} ({mode_lbl}) on {ch_handle}.{date_note}\n\n{ep_line}{pl_label}\n{pl_url}\n\n{hashtags_str}",
         ),
         (
             "desc_02_scene_first",
@@ -817,7 +843,7 @@ def build_varied_short_copy(
         ),
         (
             "desc_03_archive_note",
-            f"From The Silent Game Archive{part_tag}: {m}.{date_note}\n\n{hook_or_scene} Full {q_badge} ({mode_lbl}) fidelity.\n\n{ep_line}{pl_label}\n{pl_url}\n\n{hashtags_str}",
+            f"From {ch_display}{part_tag}: {m}.{date_note}\n\n{hook_or_scene} Full {q_badge} ({mode_lbl}) fidelity.\n\n{ep_line}{pl_label}\n{pl_url}\n\n{hashtags_str}",
         ),
         (
             "desc_04_punchy_lead",
@@ -1299,6 +1325,7 @@ def diversify_queued_shorts_copy(base_dir: str = None) -> dict:
             if (gk, pt) not in pkg_meta or not is_processed:
                 pkg_meta[(gk, pt)] = {
                     "video_id": pd.get("youtube_video_id") or pd.get("video_id"),
+                    "target_channel_key": pd.get("target_channel_key") or "main",
                     "quality_badge": res_b,
                     "has_live_commentary": bool(pd.get("has_live_commentary")),
                     "creation_date": c_dt,
@@ -1376,9 +1403,22 @@ def diversify_queued_shorts_copy(base_dir: str = None) -> dict:
         q_badge = p_info.get("quality_badge") or (
             "Native Mobile 120FPS" if "afk" in gk else ("1440p 60FPS" if "grand theft auto" in gm.lower() else "4K 60FPS")
         )
-        p_vid = item.get("parent_video_id") or p_info.get("video_id")
-        if p_vid and not item.get("parent_video_id"):
-            item["parent_video_id"] = p_vid
+        from channel_router import resolve_target_channel
+        sh_ch_key = resolve_target_channel(game_title=gm, is_short=True, filename=item.get("file", "")).get("channel_key", "main")
+        eff_pl_url = get_playlist_url(gm, channel_key=sh_ch_key)
+        if sh_ch_key != "main":
+            item["playlist_url"] = eff_pl_url
+            item["target_channel_key"] = sh_ch_key
+            if p_info.get("target_channel_key") == sh_ch_key:
+                p_vid = p_info.get("video_id")
+            else:
+                # Never cross-link a new-channel Short to an old main-channel parent_video_id
+                p_vid = item.get("related_highlight_video_id")
+                item.pop("parent_video_id", None)
+        else:
+            p_vid = item.get("parent_video_id") or p_info.get("video_id")
+            if p_vid and not item.get("parent_video_id"):
+                item["parent_video_id"] = p_vid
 
         copy_res = build_varied_short_copy(
             game_title=gm,
@@ -1386,7 +1426,7 @@ def diversify_queued_shorts_copy(base_dir: str = None) -> dict:
             part_num=pt,
             creation_date=c_date,
             quality_badge=q_badge,
-            playlist_url=item.get("playlist_url") or get_playlist_url(gm),
+            playlist_url=eff_pl_url,
             parent_video_id=p_vid,
             hook_reason=item.get("hook_reason", ""),
             category=item.get("moment_category") or item.get("category") or "world_event",
