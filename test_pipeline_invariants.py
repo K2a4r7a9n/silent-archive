@@ -1618,7 +1618,128 @@ def run_all_invariant_checks() -> int:
         if hyg_res.get("skipped") != "already_ran_today":
             fail(f"clean_deleted_playlist_items did not honor daily stamp file: {hyg_res}")
 
-    ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Format E2E Fixtures, Per-Episode Budget Cap & Canary Mode")
+        # 3-Channel Auto-Router, Fail-Closed Auth Hold & Per-Channel Safety Lock
+        import channel_router as cr_mod
+        from youtube_uploader import verify_target_channel as _vtc_fn
+        cfg_tmp = os.path.join(td_ll, "channels.json")
+        with open(os.path.join(BASE_DIR, "config", "channels.json"), "r", encoding="utf-8") as cf_r:
+            with open(cfg_tmp, "w", encoding="utf-8") as cf_w:
+                cf_w.write(cf_r.read())
+        rt_amb = cr_mod.resolve_target_channel("Grand Theft Auto VI", is_ambiance=True, config_path=cfg_tmp, base_dir=td_ll)
+        rt_mob = cr_mod.resolve_target_channel("AFK Journey", filename="ScreenRecording_12-01-2026 10-00-00.mp4", config_path=cfg_tmp, base_dir=td_ll)
+        rt_main = cr_mod.resolve_target_channel("Grand Theft Auto VI", config_path=cfg_tmp, base_dir=td_ll)
+        if rt_amb["channel_key"] != "ambience" or rt_mob["channel_key"] != "mobile" or rt_main["channel_key"] != "main":
+            fail(f"channel_router routing mismatch: amb={rt_amb['channel_key']}, mob={rt_mob['channel_key']}, main={rt_main['channel_key']}")
+        if cr_mod.is_channel_ready_for_upload("ambience", config_path=cfg_tmp, base_dir=td_ll)[0]:
+            fail("channel_router failed closed check: unbound 'ambience' channel reported ready=True!")
+        tok_mob_tmp = os.path.join(td_ll, "token_mobile.json")
+        with open(tok_mob_tmp, "w", encoding="utf-8") as mf_t:
+            mf_t.write("{}")
+        cr_mod.bind_channel_metadata("mobile", "UCMOBILE_TEST_123", "The Silent Mobile Archive", token_filename="token_mobile.json", config_path=cfg_tmp)
+        if not cr_mod.is_channel_ready_for_upload("mobile", config_path=cfg_tmp, base_dir=td_ll)[0]:
+            fail("channel_router bind_channel_metadata did not mark bound channel with token as ready!")
+
+        class _FakeSvc:
+            def __init__(self, cid, title):
+                self._cid, self._title = cid, title
+            def channels(self):
+                outer = self
+                class _List:
+                    def list(self, **_kw):
+                        return self
+                    def execute(self):
+                        return {"items": [{"id": outer._cid, "snippet": {"title": outer._title}}]}
+                return _List()
+
+        mismatch_blocked = False
+        try:
+            _vtc_fn(_FakeSvc("UCWRONGCHANNEL", "Wrong"), expected_channel_id="UCMOBILE_TEST_123", expected_label="The Silent Mobile Archive")
+        except RuntimeError:
+            mismatch_blocked = True
+        if not mismatch_blocked:
+            fail("verify_target_channel failed to reject mismatched channel ID!")
+
+        # Story-Aware Intelligent Cutter ("Both" Mode) & 5-Point Verification Gate
+        import intelligent_cutter as ic_mod
+        demo_chapters = [
+            "00:00 - Mission Setup & Drive With Jason",
+            "03:00 - Settings & Audio Menu",
+            "04:15 - Open World Drive & Story Banter",
+            "07:00 - Harbor Warehouses Secret Boss Encounter",
+            "11:30 - Idle Pause Screen",
+        ]
+        demo_speech = [
+            {"start": 25.0, "end": 31.0, "text": "We need to hit the docks before midnight."},
+            {"start": 270.0, "end": 276.0, "text": "Remember what happened back in Vice City?"},
+        ]
+        demo_motion = [
+            {"start": 180.0, "end": 255.0, "score": 12.0},
+            {"start": 420.0, "end": 690.0, "score": 78.0},
+            {"start": 690.0, "end": 780.0, "score": 8.0},
+        ]
+        plan_ic = ic_mod.classify_timeline_segments(780.0, chapters=demo_chapters, speech_segments=demo_speech, motion_windows=demo_motion, game_title="Grand Theft Auto VI")
+        seg_by_lbl = {s["label"]: s for s in plan_ic["segments"]}
+        if (
+            seg_by_lbl["Mission Setup & Drive With Jason"]["decision"] != "KEEP_PROTECTED"
+            or seg_by_lbl["Open World Drive & Story Banter"]["decision"] != "KEEP_PROTECTED"
+            or seg_by_lbl["Harbor Warehouses Secret Boss Encounter"]["decision"] != "KEEP_PROTECTED"
+            or seg_by_lbl["Settings & Audio Menu"]["decision"] != "CUT_FILLER"
+            or seg_by_lbl["Idle Pause Screen"]["decision"] != "CUT_FILLER"
+        ):
+            fail(f"intelligent_cutter story protection / filler cut classification unexpected: {seg_by_lbl}")
+        remapped_ic = ic_mod.remap_chapters_after_cuts(demo_chapters, plan_ic["keep_intervals"])
+        ver_ok = ic_mod.verify_intelligent_cut(None, plan_ic["keep_intervals"], speech_segments=demo_speech, original_chapters=demo_chapters, new_chapters=remapped_ic, protected_intervals=plan_ic["protected_intervals"], probe_media=False)
+        if not ver_ok.get("passed"):
+            fail(f"verify_intelligent_cut rejected valid story-safe plan: {ver_ok}")
+        ver_bad = ic_mod.verify_intelligent_cut(None, [(0.0, 28.0), (40.0, 780.0)], speech_segments=demo_speech, probe_media=False)
+        if ver_bad.get("passed"):
+            fail("verify_intelligent_cut failed to reject mid-sentence speech cut at 28.0s!")
+        hls_ic = ic_mod.discover_standalone_highlights(780.0, chapters=demo_chapters, speech_segments=demo_speech, game_title="Grand Theft Auto VI")
+        if not hls_ic or any("part " in h["title"].lower() or any(fb in h["title"].lower() for fb in FORBIDDEN) for h in hls_ic):
+            fail(f"discover_standalone_highlights missing or invalid titles: {hls_ic}")
+
+        # Thumbnail Showdown Variant B (Watercolor A vs Borderless Gaming B) & Tight Peak-First Shorts
+        va_sh_p = os.path.join(td_ll, "showdown_a.jpg")
+        vb_sh_p = os.path.join(td_ll, "showdown_b.jpg")
+        sh_meta = {
+            "game_title": "Grand Theft Auto VI",
+            "part_num": 50,
+            "dynamic_subtitle": "Harbor Warehouses Boss",
+            "_allow_raw_keyframe_poster": True,
+            "_skip_gemini_poster_gen": True,
+        }
+        kf_sh = os.path.join(td_ll, "kf_sh.jpg")
+        kf_sh_b = os.path.join(td_ll, "kf_sh_b.jpg")
+        _im_kf = _PILImg.new("RGB", (1920, 1080), (48, 72, 102))
+        from PIL import ImageDraw as _IDraw
+        _drw_kf = _IDraw.Draw(_im_kf)
+        for _ix in range(0, 1920, 80):
+            _drw_kf.line([(_ix, 120), (_ix + 240, 1060)], fill=(230, 150, 70), width=7)
+        _drw_kf.ellipse([980, 240, 1680, 920], fill=(225, 110, 65), outline=(244, 241, 234), width=8)
+        _im_kf.save(kf_sh, "JPEG", quality=92)
+        _im_kf_b = _PILImg.new("RGB", (1920, 1080), (24, 38, 62))
+        _drw_kfb = _IDraw.Draw(_im_kf_b)
+        _drw_kfb.polygon([(300, 950), (960, 140), (1680, 950)], fill=(235, 185, 65))
+        _drw_kfb.rectangle([120, 560, 780, 920], fill=(185, 55, 45))
+        _im_kf_b.save(kf_sh_b, "JPEG", quality=92)
+        im_va_sh = thumbnail_studio.compose_studio_thumbnail(kf_sh, dict(sh_meta), variant="A")
+        thumbnail_studio.save_optimal_jpeg(im_va_sh, va_sh_p)
+        im_vb_sh = thumbnail_studio.compose_gaming_showdown_variant_b(kf_sh_b, sh_meta)
+        thumbnail_studio.save_optimal_jpeg(im_vb_sh, vb_sh_p)
+        ok_sd, reason_sd = ysa_mod.is_valid_distinct_ab_pair(va_sh_p, vb_sh_p, pkg=sh_meta)
+        if not ok_sd or sh_meta.get("ab_showdown_mode") != "watercolor_vs_gaming":
+            fail(f"Thumbnail Showdown Variant A vs B failed A/B check: ok={ok_sd}, reason={reason_sd}, meta={sh_meta}")
+
+        sh_win_s, sh_win_e = ai_shorts_discovery.find_peak_action_entry_offset("", 30, 600.0, target_dur=24)
+        if not (18 <= (sh_win_e - sh_win_s) <= 30):
+            fail(f"find_peak_action_entry_offset returned non-tight Shorts window {(sh_win_s, sh_win_e)}")
+        for banned_tok in ("drawbox", "arial", "helvetica"):
+            if banned_tok in sr_src.lower():
+                fail(f"shorts_renderer.py contains banned token {banned_tok!r}!")
+        for helper_rel in (os.path.join("scripts", "auth_channel.py"), os.path.join("scripts", "customize_channels.py")):
+            compile(open(os.path.join(BASE_DIR, helper_rel), encoding="utf-8").read(), helper_rel, "exec")
+
+    ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Channel Router, Story-Aware Intelligent Cutter, Thumbnail Showdown & Peak-First Shorts")
 
     print("\n" + "=" * 68)
     print(f"SILENT ARCHIVE INVARIANT SUITE: {len(passed)} PASSED | {len(failures)} FAILED")

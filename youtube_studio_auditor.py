@@ -1315,12 +1315,16 @@ def is_valid_distinct_ab_pair(variant_a_path: str, variant_b_path: str, pkg: dic
         return False, "thumbnail_over_2mb"
 
     has_distinct_flag = bool((pkg or {}).get("variant_b_distinct_collector"))
+    ab_showdown_mode = str((pkg or {}).get("ab_showdown_mode") or "").strip().lower()
     vb_meta_p = f"{variant_b_path}.meta.json"
-    if not has_distinct_flag and os.path.exists(vb_meta_p):
+    if (not has_distinct_flag or not ab_showdown_mode) and os.path.exists(vb_meta_p):
         try:
             with open(vb_meta_p, "r", encoding="utf-8") as vmf:
                 vm = json.load(vmf) or {}
-            has_distinct_flag = bool(vm.get("distinct_collector_poster"))
+            if not has_distinct_flag:
+                has_distinct_flag = bool(vm.get("distinct_collector_poster"))
+            if not ab_showdown_mode:
+                ab_showdown_mode = str(vm.get("ab_showdown_mode") or "").strip().lower()
         except Exception:
             pass
     if not has_distinct_flag:
@@ -1334,6 +1338,11 @@ def is_valid_distinct_ab_pair(variant_a_path: str, variant_b_path: str, pkg: dic
             wb, hb = im_b.size
             crop_a = im_a.convert("L").crop((int(wa * 0.04), int(ha * 0.20), int(wa * 0.96), int(ha * 0.94))).resize((160, 90), Image.Resampling.BILINEAR)
             crop_b = im_b.convert("L").crop((int(wb * 0.04), int(hb * 0.20), int(wb * 0.96), int(hb * 0.94))).resize((160, 90), Image.Resampling.BILINEAR)
+            b_mean_luma = float(ImageStat.Stat(im_b.convert("L")).mean[0])
+        if wb != 1920 or hb != 1080:
+            return False, f"variant_b_invalid_dimensions ({wb}x{hb})"
+        if b_mean_luma < 8.0:
+            return False, f"variant_b_black_frame (luma={b_mean_luma:.1f})"
         mad = float(ImageStat.Stat(ImageChops.difference(crop_a, crop_b)).mean[0])
         pa = list(crop_a.getdata())
         pb = list(crop_b.getdata())
@@ -1358,10 +1367,11 @@ def is_valid_distinct_ab_pair(variant_a_path: str, variant_b_path: str, pkg: dic
         chk_a = audit_thumbnail_integrity(variant_a_path, expected_game=exp_g, expected_part=exp_p, expected_subtitle=exp_s, expected_date=exp_d, use_vision_llm=False)
         if not chk_a.get("passed", True):
             return False, f"variant_a_failed_integrity: {chk_a.get('issues')}"
-        chk_b = audit_thumbnail_integrity(variant_b_path, expected_game=exp_g, expected_part=exp_p, expected_subtitle=exp_s, expected_date=exp_d, use_vision_llm=False)
-        filtered_b = [iss for iss in (chk_b.get("issues") or []) if "MISSING COLLECTOR POSTER BORDER" not in str(iss)]
-        if filtered_b:
-            return False, f"variant_b_failed_integrity: {filtered_b}"
+        if ab_showdown_mode != "watercolor_vs_gaming":
+            chk_b = audit_thumbnail_integrity(variant_b_path, expected_game=exp_g, expected_part=exp_p, expected_subtitle=exp_s, expected_date=exp_d, use_vision_llm=False)
+            filtered_b = [iss for iss in (chk_b.get("issues") or []) if "MISSING COLLECTOR POSTER BORDER" not in str(iss)]
+            if filtered_b:
+                return False, f"variant_b_failed_integrity: {filtered_b}"
     except Exception:
         pass
 

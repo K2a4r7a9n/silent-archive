@@ -343,27 +343,30 @@ def is_non_retryable_youtube_upload_error(err_str: str) -> bool:
         return True
     return False
 
-def verify_target_channel(service):
+def verify_target_channel(service, expected_channel_id=None, expected_label=None):
     """
     STRICT SAFETY LOCK:
-    Verifies that the authenticated YouTube API service is 100% connected
-    to 'The Silent Game Archive' channel (UCGZKYQYDbCg-xtUVYyShO-A).
-    Halts execution immediately if any personal or wrong account is detected.
+    Verifies that the authenticated YouTube API service matches the intended
+    channel (`The Silent Game Archive`, `The Silent Ambience Archive`, or
+    `The Silent Mobile Archive`) before any upload or mutation runs.
     """
+    target_cid = str(expected_channel_id or SILENT_ARCHIVE_CHANNEL_ID).strip()
+    target_lbl = str(expected_label or "The Silent Game Archive").strip()
+
     res = service.channels().list(mine=True, part="id,snippet").execute()
     items = res.get("items", [])
     if not items:
         raise RuntimeError("CRITICAL ERROR: No YouTube channel found for authenticated token!")
-        
+
     ch_id = items[0]["id"]
     ch_title = items[0]["snippet"]["title"]
-    
-    if ch_id != SILENT_ARCHIVE_CHANNEL_ID:
+
+    if ch_id != target_cid:
         raise RuntimeError(
             f"CRITICAL CHANNEL SAFETY LOCK TRIGGERED:\n"
             f"Authenticated account is '{ch_title}' ({ch_id})!\n"
-            f"Expected 'The Silent Game Archive' ({SILENT_ARCHIVE_CHANNEL_ID}).\n"
-            f"Aborting upload immediately to prevent accidental personal account posting."
+            f"Expected '{target_lbl}' ({target_cid}).\n"
+            f"Aborting upload immediately to prevent accidental wrong-channel posting."
         )
     print(f"🔒 [SAFETY LOCK VERIFIED] Target Channel: '{ch_title}' ({ch_id})", flush=True)
 
@@ -440,8 +443,12 @@ def upsert_pending_thumbnail_sync(new_entry, base_dir=None):
 
 
 def upload_video(service, video_path, metadata, thumbnail_path, publish_iso):
-    # Enforce strict channel verification
-    verify_target_channel(service)
+    # Enforce strict target channel verification (defaults fail-closed to main channel)
+    verify_target_channel(
+        service,
+        expected_channel_id=metadata.get("target_channel_id") or SILENT_ARCHIVE_CHANNEL_ID,
+        expected_label=metadata.get("target_channel_name") or "The Silent Game Archive",
+    )
 
     # COMPLETE-PACKAGE PRE-UPLOAD GATE:
     # 1. Verify valid non-fallback Collector Poster thumbnail exists before uploading video bytes.

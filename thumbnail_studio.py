@@ -3818,6 +3818,103 @@ def export_studio_package(master_img, output_master_path, game_title, part_num, 
     }
 
 
+def compose_gaming_showdown_variant_b(keyframe_path, metadata, fallback_img=None):
+    """
+    Thumbnail Showdown Variant B: High-Contrast Native Gaming Focal Thumbnail.
+    Deliberately contrasts against the Watercolor Collector Poster (Variant A)
+    for YouTube Studio Test & Compare CTR evaluation:
+    - Full-bleed edge-to-edge peak gameplay frame (1920x1080, ZERO #F4F1EA cream border).
+    - Smart center/action crop (~1.08x zoom) to trim edge HUD/minimap clutter.
+    - Punchy cinematic contrast/color/sharpness grading + subtle left dark vignette.
+    - 0-3 bold uppercase focal words in Impact / DIN Condensed / Bebas (ZERO flat boxes).
+    """
+    if metadata is None:
+        metadata = {}
+
+    base_img = None
+    if keyframe_path and os.path.exists(keyframe_path):
+        try:
+            with Image.open(keyframe_path) as im:
+                base_img = _strip_black_letterbox_pillarbox(im.convert("RGB"))
+        except Exception:
+            base_img = None
+    if base_img is None and fallback_img is not None:
+        try:
+            base_img = _strip_black_letterbox_pillarbox(fallback_img.convert("RGB"))
+        except Exception:
+            base_img = None
+    if base_img is None:
+        base_img = Image.new("RGB", (1920, 1080), (18, 22, 30))
+
+    # Smart zoom crop (1.16x) preserving 16:9 aspect to trim edge HUD/minimaps cleanly
+    bw, bh = base_img.size
+    zoom = 1.16
+    crop_w = max(320, int(round(bw / zoom)))
+    crop_h = max(180, int(round(bh / zoom)))
+    left = max(0, (bw - crop_w) // 2)
+    top = max(0, (bh - crop_h) // 2)
+    cropped = base_img.crop((left, top, min(bw, left + crop_w), min(bh, top + crop_h)))
+    cw, ch = cropped.size
+    scale = max(1920.0 / max(1, cw), 1080.0 / max(1, ch))
+    nw, nh = int(round(cw * scale)), int(round(ch * scale))
+    resized = cropped.resize((nw, nh), Image.Resampling.LANCZOS)
+    x0 = max(0, (nw - 1920) // 2)
+    y0 = max(0, (nh - 1080) // 2)
+    canvas = resized.crop((x0, y0, x0 + 1920, y0 + 1080)).convert("RGB")
+
+    # Punchy high-contrast native gaming grading
+    canvas = ImageEnhance.Contrast(canvas).enhance(1.22)
+    canvas = ImageEnhance.Color(canvas).enhance(1.26)
+    canvas = ImageEnhance.Sharpness(canvas).enhance(1.35)
+
+    # Subtle radial/left vignette keeping the center-right hero brightly exposed
+    rgba = canvas.convert("RGBA")
+    shade = Image.new("RGBA", (1920, 1080), (0, 0, 0, 0))
+    sdraw = ImageDraw.Draw(shade)
+    sdraw.ellipse([-360, -240, 860, 820], fill=(6, 8, 14, 150))
+    shade = shade.filter(ImageFilter.GaussianBlur(85))
+    rgba = Image.alpha_composite(rgba, shade)
+
+    # Extract 0-3 ultra-concise uppercase hook words from subtitle (never Part X, never walkthrough)
+    raw_sub = str(metadata.get("dynamic_subtitle") or "").strip()
+    raw_sub = re.sub(r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b", "", raw_sub)
+    raw_sub = re.sub(r"(?i)\bpart\s*\d+\b", "", raw_sub)
+    raw_sub = re.sub(r"[^a-zA-Z0-9\s'&\-]", " ", raw_sub).strip()
+    stop_w = {"and", "the", "of", "in", "on", "to", "for", "with", "at", "a", "an", "&"}
+    words = [w for w in raw_sub.split() if w and w.lower() not in stop_w][:3]
+    hook_phrase = " ".join(words).upper()
+
+    if hook_phrase:
+        font_candidates = [
+            "/System/Library/Fonts/Supplemental/Impact.ttf",
+            "/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf",
+            BEBAS_FONT,
+            CINZEL_FONT,
+        ]
+        f_path = next((fp for fp in font_candidates if fp and os.path.exists(fp)), None)
+        if f_path:
+            try:
+                f_size = 112 if len(hook_phrase) <= 14 else 92
+                font_obj = ImageFont.truetype(f_path, f_size)
+                txt_layer = Image.new("RGBA", (1920, 1080), (0, 0, 0, 0))
+                tdraw = ImageDraw.Draw(txt_layer)
+                tdraw.text(
+                    (78, 72),
+                    hook_phrase,
+                    font=font_obj,
+                    fill=(255, 248, 225, 255),
+                    stroke_width=8,
+                    stroke_fill=(8, 10, 14, 245),
+                )
+                rgba = Image.alpha_composite(rgba, txt_layer)
+            except Exception:
+                pass
+
+    metadata["variant_b_distinct_collector"] = True
+    metadata["ab_showdown_mode"] = "watercolor_vs_gaming"
+    return rgba.convert("RGB")
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 3:
         kf = sys.argv[1] if sys.argv[1] != "None" else None

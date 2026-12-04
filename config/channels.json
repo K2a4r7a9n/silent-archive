@@ -1,0 +1,39 @@
+{
+  "channels": {
+    "main": {
+      "name": "The Silent Game Archive",
+      "channel_id": "UCGZKYQYDbCg-xtUVYyShO-A",
+      "tokens": [
+        "token.json",
+        "token_secondary.json",
+        "token_3.json"
+      ],
+      "enabled": true,
+      "hold_until_authorized": false,
+      "default_no_commentary": true,
+      "content_scope": "AAA PC/Console Story & Co-Op Gaming (GTA VI, CoD, Witcher 3, It Takes Two)"
+    },
+    "ambience": {
+      "name": "The Silent Ambience Archive",
+      "channel_id": null,
+      "tokens": [
+        "token_ambience.json"
+      ],
+      "enabled": false,
+      "hold_until_authorized": true,
+      "default_no_commentary": true,
+      "content_scope": "1-5+ Hour 4K 60FPS World Ambience & Atmospheric Gaming Soundscapes"
+    },
+    "mobile": {
+      "name": "The Silent Mobile Archive",
+      "channel_id": null,
+      "tokens": [
+        "token_mobile.json"
+      ],
+      "enabled": false,
+      "hold_until_authorized": true,
+      "default_no_commentary": true,
+      "content_scope": "Native 120FPS Mobile & Gacha Gameplay, Boss Clears & Shorts (AFK Journey, PlinkIdle, Clicky Islands)"
+    }
+  }
+}

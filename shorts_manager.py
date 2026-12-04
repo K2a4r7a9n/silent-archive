@@ -249,7 +249,16 @@ def probe_short_file(video_path):
         print(f"[SHORTS PROBE ERROR] {e}")
         return 0.0, 0, 0
 
-def schedule_future_short(video_filename, game_title, part_num, moment_title, custom_desc=None, target_slot=None):
+def schedule_future_short(
+    video_filename,
+    game_title,
+    part_num,
+    moment_title,
+    custom_desc=None,
+    target_slot=None,
+    related_highlight_video_id=None,
+    related_highlight_title=None,
+):
     """
     Registers a new Short into the schedule following all channel standards:
     - 30-40s duration (strictly <= 45s ceiling).
@@ -296,6 +305,10 @@ def schedule_future_short(video_filename, game_title, part_num, moment_title, cu
         "release_date": slot,
         "status": "scheduled"
     }
+    if related_highlight_video_id:
+        new_entry["related_highlight_video_id"] = str(related_highlight_video_id)
+    if related_highlight_title:
+        new_entry["related_highlight_title"] = str(related_highlight_title)
 
     # Avoid duplicate scheduling of the same file
     existing_files = [s.get("file") for s in schedule.get("scheduled_shorts", [])]
@@ -1180,7 +1193,7 @@ def sync_shorts_to_longform_mapping(base_dir: str = None) -> dict:
         pt = int(float(s.get("part") or 1)) if s.get("part") is not None else None
         p_info = parent_lookup.get((gk, pt), {}) if pt is not None else {}
 
-        long_id = s.get("parent_video_id") or p_info.get("video_id")
+        long_id = s.get("related_highlight_video_id") or s.get("parent_video_id") or p_info.get("video_id")
         if long_id and s.get("parent_video_id") != long_id:
             s["parent_video_id"] = long_id
             sched_dirty = True
@@ -1204,7 +1217,8 @@ def sync_shorts_to_longform_mapping(base_dir: str = None) -> dict:
             "part": pt,
             "studio_edit_url": f"https://studio.youtube.com/video/{sid}/edit",
             "longform_id": long_id,
-            "longform_title": p_info.get("title") or f"{gm} - Part {pt}",
+            "longform_title": s.get("related_highlight_title") or p_info.get("title") or f"{gm} - Part {pt}",
+            "related_highlight_video_id": s.get("related_highlight_video_id"),
             "longform_url": f"https://www.youtube.com/watch?v={long_id}",
             "parent_timestamp_sec": int(float(s.get("parent_timestamp_sec") or 0)),
             "related_video_linked": rel_linked,

@@ -675,29 +675,29 @@ def render_vertical_short(
         s1, e1 = valid_segments[0]
         s2, e2 = valid_segments[1]
         s3, e3 = valid_segments[2]
-        d1 = min(14, max(10, e1 - s1))
-        d2 = min(14, max(10, e2 - s2))
-        d3 = min(14, max(10, e3 - s3))
-        if d1 + d2 + d3 > 38:
-            d1, d2, d3 = 12, 12, 12
+        d1 = min(10, max(7, e1 - s1))
+        d2 = min(10, max(7, e2 - s2))
+        d3 = min(10, max(7, e3 - s3))
+        if d1 + d2 + d3 > 30:
+            d1, d2, d3 = 10, 10, 10
         norm_segs = [(s1, s1 + d1), (s2, s2 + d2), (s3, s3 + d3)]
         short_filename = f"short_{game_title}_Part_{part_num}_{s1}s_{s2}s_{s3}s.mp4".replace(" ", "_").replace(":", "")
     elif len(valid_segments) == 2:
         s1, e1 = valid_segments[0]
         s2, e2 = valid_segments[1]
-        d1 = min(20, max(14, e1 - s1))
-        d2 = min(20, max(14, e2 - s2))
+        d1 = min(15, max(9, e1 - s1))
+        d2 = min(15, max(9, e2 - s2))
         total_dur = d1 + d2
-        if total_dur > 38:
-            d1 = 18
-            d2 = 17
+        if total_dur > 30:
+            d1 = 15
+            d2 = 15
         norm_segs = [(s1, s1 + d1), (s2, s2 + d2)]
         short_filename = f"short_{game_title}_Part_{part_num}_{s1}s_{s2}s.mp4".replace(" ", "_").replace(":", "")
     else:
         start_sec = int(start_sec)
         end_sec = int(end_sec)
         raw_duration = end_sec - start_sec
-        duration = min(38, max(30, raw_duration))
+        duration = min(30, max(18, raw_duration))
         valid_segments = [(start_sec, start_sec + duration)]
         norm_segs = valid_segments
         short_filename = f"short_{game_title}_Part_{part_num}_{start_sec}s_{start_sec + duration}s.mp4".replace(" ", "_").replace(":", "")

@@ -1086,12 +1086,15 @@ def trigger_automatic_oauth_reauth_alert(open_browser=True, unhealthy_tokens=Non
                 pass
 
 
-def get_authenticated_service(preferred_token=None):
+def get_authenticated_service(preferred_token=None, expected_channel_id=None):
     global ACTIVE_TOKEN_NAME, _LAST_PARTIAL_OAUTH_WRITE_TS
+    target_cid = str(expected_channel_id or SILENT_ARCHIVE_CHANNEL_ID).strip()
+    strict_single_channel = bool(expected_channel_id and target_cid != SILENT_ARCHIVE_CHANNEL_ID)
     tokens_to_try = [preferred_token] if preferred_token else []
-    for tf in _discover_all_token_paths():
-        if tf not in tokens_to_try:
-            tokens_to_try.append(tf)
+    if not strict_single_channel:
+        for tf in _discover_all_token_paths():
+            if tf not in tokens_to_try:
+                tokens_to_try.append(tf)
 
     try:
         from quota_ledger import discover_all_token_files, _is_token_usable
@@ -1113,31 +1116,36 @@ def get_authenticated_service(preferred_token=None):
                         pass
                 yt = googleapiclient.discovery.build("youtube", "v3", credentials=creds)
                 cur_mtime = os.path.getmtime(tf)
-                if _VERIFIED_TOKEN_CHANNEL_CACHE.get(tf) == cur_mtime:
-                    ACTIVE_TOKEN_NAME = os.path.basename(tf)
-                    if unhealthy_names and (time.time() - _LAST_PARTIAL_OAUTH_WRITE_TS >= 1800 or not os.path.exists(os.path.join(BASE_DIR, "YOUTUBE_AUTH_REQUIRED.md"))):
-                        _LAST_PARTIAL_OAUTH_WRITE_TS = time.time()
-                        trigger_automatic_oauth_reauth_alert(open_browser=False, unhealthy_tokens=unhealthy_names)
+                cache_key = f"{tf}::{target_cid}"
+                if _VERIFIED_TOKEN_CHANNEL_CACHE.get(cache_key) == cur_mtime:
+                    if not strict_single_channel:
+                        ACTIVE_TOKEN_NAME = os.path.basename(tf)
+                        if unhealthy_names and (time.time() - _LAST_PARTIAL_OAUTH_WRITE_TS >= 1800 or not os.path.exists(os.path.join(BASE_DIR, "YOUTUBE_AUTH_REQUIRED.md"))):
+                            _LAST_PARTIAL_OAUTH_WRITE_TS = time.time()
+                            trigger_automatic_oauth_reauth_alert(open_browser=False, unhealthy_tokens=unhealthy_names)
                     return yt
                 res = yt.channels().list(mine=True, part="id,snippet").execute()
                 items = res.get("items", [])
-                if items and items[0]["id"] == SILENT_ARCHIVE_CHANNEL_ID:
-                    _VERIFIED_TOKEN_CHANNEL_CACHE[tf] = cur_mtime
-                    ACTIVE_TOKEN_NAME = os.path.basename(tf)
-                    md_path = os.path.join(BASE_DIR, "YOUTUBE_AUTH_REQUIRED.md")
-                    if not unhealthy_names:
-                        if os.path.exists(md_path):
-                            try:
-                                os.remove(md_path)
-                            except Exception:
-                                pass
-                    elif time.time() - _LAST_PARTIAL_OAUTH_WRITE_TS >= 1800 or not os.path.exists(md_path):
-                        _LAST_PARTIAL_OAUTH_WRITE_TS = time.time()
-                        trigger_automatic_oauth_reauth_alert(open_browser=False, unhealthy_tokens=unhealthy_names)
+                if items and items[0]["id"] == target_cid:
+                    _VERIFIED_TOKEN_CHANNEL_CACHE[cache_key] = cur_mtime
+                    if not strict_single_channel:
+                        ACTIVE_TOKEN_NAME = os.path.basename(tf)
+                        md_path = os.path.join(BASE_DIR, "YOUTUBE_AUTH_REQUIRED.md")
+                        if not unhealthy_names:
+                            if os.path.exists(md_path):
+                                try:
+                                    os.remove(md_path)
+                                except Exception:
+                                    pass
+                        elif time.time() - _LAST_PARTIAL_OAUTH_WRITE_TS >= 1800 or not os.path.exists(md_path):
+                            _LAST_PARTIAL_OAUTH_WRITE_TS = time.time()
+                            trigger_automatic_oauth_reauth_alert(open_browser=False, unhealthy_tokens=unhealthy_names)
                     return yt
             except Exception as e:
-                _VERIFIED_TOKEN_CHANNEL_CACHE.pop(tf, None)
-                logger.warning(f"Failed to authenticate with {os.path.basename(tf)}: {e}")
+                _VERIFIED_TOKEN_CHANNEL_CACHE.pop(f"{tf}::{target_cid}", None)
+                logger.warning(f"Failed to authenticate with {os.path.basename(tf)} for {target_cid}: {e}")
+    if strict_single_channel:
+        raise RuntimeError(f"Channel '{target_cid}' token authentication failed (token={preferred_token})!")
     trigger_automatic_oauth_reauth_alert(open_browser=True)
     raise RuntimeError("Could not authenticate YouTube API for The Silent Game Archive!")
 
@@ -3758,8 +3766,11 @@ def _process_video_file_impl(video_path):
 
     state_machine.transition(game_title, amb_key if is_ambiance else part_num, "VISION_EXTRACTED", {"subtitle": subtitle, "chapters": len(chapters) if chapters else 0})
 
-    # Refresh live commentary flag if not already resolved in Step 0.4
-    if not has_live_commentary and not is_ambiance:
+    # Pure No-Commentary default moving forward (keeps existing live-comms clips intact unless FORCE_NO_COMMENTARY_DEFAULT=1)
+    commentary_policy = "no_commentary_default"
+    if os.getenv("FORCE_NO_COMMENTARY_DEFAULT", "0") == "1":
+        has_live_commentary = False
+    elif not has_live_commentary and not is_ambiance:
         try:
             from audio_mastering import detect_live_voice_commentary
             live_voice_info = detect_live_voice_commentary(video_path, game_title=game_title)
@@ -3771,6 +3782,55 @@ def _process_video_file_impl(video_path):
                 )
         except Exception as lv_err:
             logger.warning(f"Live voice commentary probe notice: {lv_err}")
+
+    # 2.5 Story-Aware Intelligent Content Cutter ("Both" Mode) + Verification Gate
+    # Preserves ALL mission walking/driving & spoken story-building dialogue while cutting silent menu/idle filler,
+    # and extracts standalone 2-10 min Boss/Mission/Secret/Encounter highlights (in canary preview mode).
+    intelligent_cut_report = None
+    standalone_highlights = []
+    if (not is_ambiance) and os.getenv("ENABLE_INTELLIGENT_CUTTER", "1") == "1":
+        try:
+            from intelligent_cutter import run_intelligent_both_mode
+            speech_segs_for_cut = (sp_full or {}).get("segments") or []
+            if not speech_segs_for_cut:
+                from audio_mastering import get_video_speech_profile
+                sp_cut = get_video_speech_profile(video_path, game_title=game_title, full_timeline=True)
+                speech_segs_for_cut = (sp_cut or {}).get("segments") or []
+            icut_res = run_intelligent_both_mode(
+                video_path=video_path,
+                game_title=game_title,
+                part_num=part_num,
+                chapters=chapters,
+                speech_segments=speech_segs_for_cut,
+                is_ambiance=is_ambiance,
+                res_label=stream_info.get("format_badge") or "1440p 60FPS",
+                has_live_commentary=has_live_commentary,
+                base_dir=BASE_DIR,
+                extract_highlights=(os.getenv("INTELLIGENT_EXTRACT_HIGHLIGHTS", "1") == "1"),
+                canary_mode=(os.getenv("INTELLIGENT_HIGHLIGHT_CANARY", "1") == "1"),
+            )
+            intelligent_cut_report = {
+                "status": icut_res.get("status"),
+                "cut_seconds": icut_res.get("cut_seconds", 0.0),
+                "verified": bool((icut_res.get("verification") or {}).get("passed", True)),
+                "report_path": icut_res.get("report_path"),
+            }
+            standalone_highlights = icut_res.get("highlights") or []
+            if (
+                icut_res.get("trimmed")
+                and icut_res.get("trimmed_output_path")
+                and os.path.exists(icut_res["trimmed_output_path"])
+                and (icut_res.get("verification") or {}).get("passed", False)
+            ):
+                shutil.move(icut_res["trimmed_output_path"], video_path)
+                chapters = icut_res.get("chapters") or chapters
+                stream_info = probe_video_stream(video_path)
+                logger.info(
+                    f"✂️ [INTELLIGENT CUTTER VERIFIED] Trimmed {icut_res.get('cut_seconds', 0):.1f}s of silent non-mission filler; "
+                    f"remapped {len(chapters)} chapter(s), preserved story/dialogue, extracted {len(standalone_highlights)} highlight(s)."
+                )
+        except Exception as icut_err:
+            logger.warning(f"Intelligent cutter notice for {filename}: {icut_err}")
 
     def _build_episode_title(sub_val):
         if is_ambiance:
@@ -3980,7 +4040,7 @@ def _process_video_file_impl(video_path):
 
     studio_pkg = export_studio_package(studio_img, master_out, game_title, part_num, metadata=thumb_meta)
 
-    # Render distinct high-contrast Combat Variant B for autonomous CTR A/B testing
+    # Render distinct High-Contrast Native Gaming Showdown Variant B (Watercolor A vs Gaming B CTR Test & Compare)
     alt_kf_path = (
         gemini_kf.get("secondary_path")
         or (sorted_kfs[1].get("file_path") if len(sorted_kfs) >= 2 else None)
@@ -3988,7 +4048,11 @@ def _process_video_file_impl(video_path):
     )
     variant_b_out = os.path.join(THUMB_DIR, f"thumb_variant_B_{clean_game_slug}_{thumb_id_slug}.jpg")
     try:
-        studio_img_b = compose_studio_thumbnail(alt_kf_path, thumb_meta, variant="B")
+        if not is_ambiance:
+            from thumbnail_studio import compose_gaming_showdown_variant_b
+            studio_img_b = compose_gaming_showdown_variant_b(alt_kf_path, thumb_meta, fallback_img=studio_img)
+        else:
+            studio_img_b = compose_studio_thumbnail(alt_kf_path, thumb_meta, variant="B")
         save_optimal_jpeg(studio_img_b, variant_b_out)
         enforce_file_size_limit(variant_b_out)
         try:
@@ -3999,6 +4063,7 @@ def _process_video_file_impl(video_path):
                     "part_num": None if is_ambiance else part_num,
                     "subtitle": subtitle,
                     "variant": "B",
+                    "ab_showdown_mode": thumb_meta.get("ab_showdown_mode"),
                     "distinct_collector_poster": bool(thumb_meta.get("variant_b_distinct_collector", False)),
                     "created_at": datetime.now(timezone.utc).isoformat(),
                 }, vmf, indent=2)
@@ -4053,7 +4118,13 @@ def _process_video_file_impl(video_path):
                     logger.warning(f"Thumbnail integrity auto-regeneration notice: {regen_err}")
             else:
                 logger.info("ℹ️ Skipping paid Gemini retry on already-escalated poster; checking clean Variant B fallback.")
-            if not int_res.get("passed", True) and thumb_variant_b and thumb_variant_b != thumb_path and os.path.exists(thumb_variant_b):
+            if (
+                not int_res.get("passed", True)
+                and thumb_meta.get("ab_showdown_mode") != "watercolor_vs_gaming"
+                and thumb_variant_b
+                and thumb_variant_b != thumb_path
+                and os.path.exists(thumb_variant_b)
+            ):
                 try:
                     vb_chk = audit_thumbnail_integrity(
                         thumb_variant_b,
@@ -4524,11 +4595,18 @@ def _process_video_file_impl(video_path):
     description = sanitize_youtube_description(description, max_bytes=4750)
     tag_list = sanitize_youtube_tags(tag_list)
 
+    from channel_router import resolve_target_channel
+    ch_route = resolve_target_channel(game_title=game_title, is_ambiance=bool(is_ambiance), is_short=False, filename=filename)
+
     pkg = {
         "video_file": dest_path,
         "video_path": dest_path,
         "game_title": game_title,
         "part_num": part_num,
+        "target_channel_key": ch_route.get("channel_key", "main"),
+        "target_channel_id": ch_route.get("channel_id"),
+        "target_channel_name": ch_route.get("name"),
+        "commentary_policy": commentary_policy,
         "dynamic_subtitle": subtitle,
         "title": full_title,
         "description": description,
@@ -4543,7 +4621,10 @@ def _process_video_file_impl(video_path):
         "thumbnail_file": thumb_path,
         "thumbnail_path": thumb_path,
         "thumbnail_variant_b": thumb_variant_b,
+        "ab_showdown_mode": thumb_meta.get("ab_showdown_mode"),
         "variant_b_distinct_collector": bool(thumb_meta.get("variant_b_distinct_collector", False)),
+        "intelligent_cut_report": intelligent_cut_report,
+        "standalone_highlights": standalone_highlights,
         "subtitles_file": vtt_path,
         "subtitle_path": vtt_path,
         "is_collector_poster": bool(thumb_meta.get("is_collector_poster", False)),
@@ -5081,33 +5162,79 @@ def process_staged_package(pkg_path):
         except Exception as st_sh_err:
             logger.warning(f"Stage-time Short extraction note: {st_sh_err}")
 
-    # 9. Upload Video to YouTube Studio with Dynamic Multi-Token Failover & Ledger Tracking
+    # 9. Upload Video to YouTube Studio with 3-Channel Safety Routing & Ledger Tracking
     if _read_queue_cooldown(".yt_upload_cooldown.json") > 0:
         logger.info(f"⏸️ [UPLOAD COOLDOWN] Holding {filename} during active channel uploadLimitExceeded cooldown.")
         return False
-    ledger = QuotaLedger()
-    selected_tok, active_remaining = ledger.select_token("upload", preferred_token=ACTIVE_TOKEN_NAME)
-    try:
-        if not selected_tok or active_remaining < 1650:
-            all_rems = {k: v.get("remaining", 0) for k, v in ledger.data.get("tokens", {}).items()}
-            logger.warning(
-                f"🛑 [QUOTA CIRCUIT BREAKER] All tokens exhausted ({all_rems}) (< 1650 required for video insert). "
-                f"Holding queue until next daily reset at 08:00 UTC."
-            )
-            send_macos_notification(
-                "Quota Limit Reached",
-                f"Holding {filename}. Resumes at 08:00 UTC.",
-                sound="Basso"
-            )
-            write_heartbeat(status="PAUSED_QUOTA", current_file=filename, details=all_rems)
-            return False
-        if selected_tok != ACTIVE_TOKEN_NAME:
+
+    from channel_router import resolve_target_channel
+    from youtube_uploader import verify_target_channel
+    ch_route = resolve_target_channel(
+        game_title=game_title,
+        is_ambiance=bool(pkg.get("is_ambiance", False)),
+        is_short=False,
+        filename=filename,
+    )
+    target_ch_key = pkg.get("target_channel_key") or ch_route.get("channel_key", "main")
+    if target_ch_key != "main":
+        if not ch_route.get("is_ready"):
+            if not pkg.get("channel_auth_hold"):
+                pkg["channel_auth_hold"] = True
+                pkg["target_channel_key"] = target_ch_key
+                try:
+                    with open(pkg_path, "w") as f_ch:
+                        json.dump(pkg, f_ch, indent=2)
+                except Exception:
+                    pass
             logger.info(
-                f"🔄 [ZERO-DOWNTIME TOKEN FAILOVER] Switching from '{ACTIVE_TOKEN_NAME}' to '{selected_tok}' "
-                f"({active_remaining:,} units remaining)!"
+                f"⏸️ [MULTI-CHANNEL HOLD] Holding {game_title} Part {part_num} for '{ch_route.get('name')}' "
+                f"({ch_route.get('ready_reason')}) — will NEVER cross-post to main channel."
             )
-            ACTIVE_TOKEN_NAME = selected_tok
-        yt = get_authenticated_service(preferred_token=os.path.join(BASE_DIR, ACTIVE_TOKEN_NAME))
+            return False
+        if pkg.pop("channel_auth_hold", None):
+            pkg["target_channel_id"] = ch_route.get("channel_id")
+            pkg["target_channel_name"] = ch_route.get("name")
+            try:
+                with open(pkg_path, "w") as f_ch2:
+                    json.dump(pkg, f_ch2, indent=2)
+            except Exception:
+                pass
+
+    ledger = QuotaLedger()
+    try:
+        if target_ch_key != "main":
+            tok_p = ch_route.get("resolved_token_path")
+            ACTIVE_TOKEN_NAME = os.path.basename(tok_p)
+            active_remaining = ledger.data.get("tokens", {}).get(ACTIVE_TOKEN_NAME, {}).get("remaining", 10000)
+            yt = get_authenticated_service(preferred_token=tok_p, expected_channel_id=ch_route.get("channel_id"))
+            verify_target_channel(
+                yt,
+                expected_channel_id=ch_route.get("channel_id"),
+                expected_label=ch_route.get("name"),
+            )
+        else:
+            selected_tok, active_remaining = ledger.select_token("upload", preferred_token=ACTIVE_TOKEN_NAME)
+            if not selected_tok or active_remaining < 1650:
+                all_rems = {k: v.get("remaining", 0) for k, v in ledger.data.get("tokens", {}).items()}
+                logger.warning(
+                    f"🛑 [QUOTA CIRCUIT BREAKER] All tokens exhausted ({all_rems}) (< 1650 required for video insert). "
+                    f"Holding queue until next daily reset at 08:00 UTC."
+                )
+                send_macos_notification(
+                    "Quota Limit Reached",
+                    f"Holding {filename}. Resumes at 08:00 UTC.",
+                    sound="Basso"
+                )
+                write_heartbeat(status="PAUSED_QUOTA", current_file=filename, details=all_rems)
+                return False
+            if selected_tok != ACTIVE_TOKEN_NAME:
+                logger.info(
+                    f"🔄 [ZERO-DOWNTIME TOKEN FAILOVER] Switching from '{ACTIVE_TOKEN_NAME}' to '{selected_tok}' "
+                    f"({active_remaining:,} units remaining)!"
+                )
+                ACTIVE_TOKEN_NAME = selected_tok
+            yt = get_authenticated_service(preferred_token=os.path.join(BASE_DIR, ACTIVE_TOKEN_NAME))
+            verify_target_channel(yt)
     except RuntimeError as auth_err:
         pkg["_last_auth_retry_epoch"] = time.time()
         try:
@@ -6089,22 +6216,40 @@ def upload_pending_shorts_from_queue(max_uploads=2):
             logger.info("⏳ Holding extra Short upload while urgent/queued long-form episodes take priority.")
             break
 
+        # Multi-channel target routing for Shorts (never mis-upload mobile Shorts to main channel)
+        from channel_router import resolve_target_channel
+        from youtube_uploader import verify_target_channel
+        sh_ch = resolve_target_channel(game_title=item.get("game") or item.get("title") or "", is_short=True, filename=item.get("file", ""))
+        if sh_ch.get("channel_key") != "main" and not sh_ch.get("is_ready"):
+            continue
+
         # Check quota across all discovered tokens (if daily Short floor not yet met, only need 1650 units; otherwise preserve 3300)
         min_short_units = 1650 if daily_uploaded_today < reserved_daily_floor else 3300
         from quota_ledger import discover_token_files
-        chosen_token = None
-        for t_cand in discover_token_files(BASE_DIR):
-            t_rem = ledger.data.get("tokens", {}).get(t_cand, {}).get("remaining", 10000)
-            if t_rem >= min_short_units and not ledger._is_upload_exhausted(t_cand):
-                chosen_token = t_cand
-                break
+        if sh_ch.get("channel_key") != "main":
+            chosen_token = os.path.basename(sh_ch.get("resolved_token_path"))
+        else:
+            chosen_token = None
+            for t_cand in discover_token_files(BASE_DIR):
+                t_rem = ledger.data.get("tokens", {}).get(t_cand, {}).get("remaining", 10000)
+                if t_rem >= min_short_units and not ledger._is_upload_exhausted(t_cand):
+                    chosen_token = t_cand
+                    break
 
         if not chosen_token:
             logger.info("⏳ Holding pending Short upload to reserve quota for long-form episodes.")
             break
 
         try:
-            yt = get_authenticated_service(preferred_token=os.path.join(BASE_DIR, chosen_token))
+            yt = get_authenticated_service(
+                preferred_token=os.path.join(BASE_DIR, chosen_token),
+                expected_channel_id=sh_ch.get("channel_id"),
+            )
+            verify_target_channel(
+                yt,
+                expected_channel_id=sh_ch.get("channel_id"),
+                expected_label=sh_ch.get("name"),
+            )
             pub_at = item.get("release_date")
             # Ensure release_date is in the future for YouTube scheduled publishing
             now_utc = datetime.now(timezone.utc)

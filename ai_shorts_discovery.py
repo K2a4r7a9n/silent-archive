@@ -389,6 +389,66 @@ def is_frame_valid(img_path):
     return score_combat_frame(img_path) >= 35.0
 
 
+def find_peak_action_entry_offset(
+    video_path: str,
+    approx_start_sec: int,
+    duration_sec: float,
+    search_span_sec: int = 16,
+    target_dur: int = 24,
+) -> tuple:
+    """
+    Locates the highest frame-to-frame motion impulse inside `[approx_start-4, approx_start+search_span]`
+    so every rendered Short starts directly on peak visual action within seconds 0-2
+    and lands tightly in the high-retention 18-30s range.
+    """
+    eff_dur_total = float(duration_sec or 0.0)
+    clamped_dur = max(18, min(30, int(target_dur or 24)))
+    safe_approx = max(0, int(approx_start_sec or 0))
+    if eff_dur_total > clamped_dur + 4:
+        safe_approx = min(safe_approx, int(eff_dur_total) - clamped_dur - 1)
+    fallback = (safe_approx, min(int(eff_dur_total) if eff_dur_total > 0 else safe_approx + clamped_dur, safe_approx + clamped_dur))
+
+    if not video_path or not os.path.exists(video_path) or eff_dur_total < clamped_dur + 6:
+        return fallback
+    try:
+        import numpy as np
+        lo = max(2, safe_approx - 4)
+        hi = min(int(eff_dur_total) - clamped_dur - 2, safe_approx + max(6, int(search_span_sec)))
+        if hi <= lo:
+            return fallback
+        prev_vec = None
+        best_ts = safe_approx
+        best_delta = -1.0
+        n_bytes = 160 * 90
+        for ts in range(lo, hi + 1, 2):
+            res = subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-loglevel", "error",
+                    "-ss", str(ts), "-i", video_path,
+                    "-frames:v", "1", "-vf", "scale=160:90,format=gray",
+                    "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
+                ],
+                capture_output=True,
+                timeout=6,
+            )
+            raw = res.stdout or b""
+            if len(raw) < n_bytes:
+                continue
+            vec = np.frombuffer(raw[:n_bytes], dtype=np.uint8).astype(np.float32)
+            if prev_vec is not None:
+                delta = float(np.mean(np.abs(vec - prev_vec)))
+                if delta > best_delta:
+                    best_delta = delta
+                    best_ts = max(0, ts - 1)
+            prev_vec = vec
+        end_ts = min(int(eff_dur_total), best_ts + clamped_dur)
+        if end_ts - best_ts < 18:
+            best_ts = max(0, end_ts - 18)
+        return int(best_ts), int(end_ts)
+    except Exception:
+        return fallback
+
+
 def verify_and_refine_combat_window(video_path, candidate_sec, total_duration, window_len=18):
     """
     Verifies that [start_sec, start_sec + window_len] maintains active combat across
@@ -955,16 +1015,16 @@ def discover_dynamic_short_candidates(
         f"You are the ruthless Lead Shorts Producer for @thesilentgamearchive, a premier 4K/1440p gaming channel.\n"
         f"Episode: '{game_title}' Part {part_num} (Duration: {int(duration)}s = {duration / 60.0:.1f} min).\n\n"
         f"TIMESTAMPED EPISODE CHAPTERS:\n" + "\n".join(ch_lines) + "\n\n"
-        f"TASK: Select ALL genuinely viral, standalone 35-second YouTube Shorts moments ({cap_clause}).\n"
+        f"TASK: Select ALL genuinely viral, standalone 18–30 second YouTube Shorts moments ({cap_clause}).\n"
         f"CRITICAL QUALITY BAR — NEVER PUMP FILLER FOR VOLUME:\n"
-        f"- Return ONLY scenes that would legitimately stop a cold viewer scrolling YouTube Shorts/TikTok in the first 2 seconds.\n"
+        f"- Return ONLY scenes that open IMMEDIATELY mid-action in seconds 0–2 (ZERO slow lead-in or routine walking) and stop a cold viewer scrolling YouTube Shorts/TikTok.\n"
         f"- If this episode is slow/chill and only has 0-1 true scroll-stopper moments, return ONLY 0-1.\n"
         f"- If an episode is genuinely loaded with 7, 8, or more distinct 8+/10 viral moments, return ALL of them.\n"
         f"- STRICT RUBRIC (1-10):\n"
         f"  * 9-10: Jaw-dropping viral scroll-stopper (major shootout/heist climax, insane police escape, wild unhinged NPC chaos, boss takedown, huge story shock).\n"
-        f"  * 8: Strong standalone 35s highlight that hooks a cold viewer in the first 2 seconds and drives clicks to the full episode.\n"
+        f"  * 8: Strong standalone 18–30s highlight that hooks a cold viewer in seconds 0–2 with curiosity or shock and drives clicks to the full episode.\n"
         f"  * 1-7: Ordinary gameplay, casual errands, normal conversations, routine driving, walking around, shopping/barber/wardrobe/workout/social-media browsing/menu screens — STRICTLY REJECT (DO NOT INCLUDE).\n"
-        f"- Every selected clip MUST start at least 120 seconds apart from every other selected clip and satisfy 20 <= start_sec <= {max(25, int(duration) - 42)}.\n"
+        f"- Every selected clip MUST start at least 120 seconds apart from every other selected clip and satisfy 20 <= start_sec <= {max(25, int(duration) - 32)}.\n"
         f"- Categories allowed: {', '.join(DYNAMIC_SHORT_CATEGORIES)}.\n"
         f"- Titles MUST be punchy (<= 44 chars), omit the game name prefix, contain ZERO generic filler ('Gameplay', 'Boss Showdown'), and ZERO occurrences of 'walkthrough'.\n"
         f"- Include a concise non-empty `hook_reason` explaining why a cold viewer will NOT swipe away in the first 2 seconds.\n\n"
@@ -1169,12 +1229,12 @@ def render_multiple_ai_discovered_shorts(
         if not moment:
             return []
         st_s = int(float(moment.get("start_sec", 0) or 0))
-        en_s = int(float(moment.get("end_sec", st_s + 35) or (st_s + 35)))
-        dur_chk = max(20, en_s - st_s)
+        st_s, en_s = find_peak_action_entry_offset(video_path, st_s, duration_probe, target_dur=24)
+        dur_chk = max(18, min(30, en_s - st_s))
         if _is_window_static_camera(video_path, st_s, dur_chk):
             print(f"⏸️ [ZERO-FILLER SHORTS GATE] Rejected static-camera window @ {st_s}s for {game_title} Part {part_num}; 0 Shorts generated.")
             return []
-        _, v_score = verify_and_refine_combat_window(video_path, st_s, duration_probe, window_len=35)
+        _, v_score = verify_and_refine_combat_window(video_path, st_s, duration_probe, window_len=dur_chk)
         if v_score < 52.0:
             print(f"⏸️ [ZERO-FILLER SHORTS GATE] Rejected low-intensity window (score={v_score:.1f} < 52.0) for {game_title} Part {part_num}; 0 Shorts generated.")
             return []
@@ -1295,23 +1355,26 @@ def render_multiple_ai_discovered_shorts(
         cat = cand["category"]
         if cat in combat_cats:
             min_r = 42.0 if cand["is_ai"] else 62.0
-            ref_start, ref_score = verify_and_refine_combat_window(video_path, cand_ts, duration, window_len=35)
+            ref_start, ref_score = verify_and_refine_combat_window(video_path, cand_ts, duration, window_len=24)
             if ref_score < min_r:
                 continue
         else:
-            ref_start = max(20, min(int(duration - 40), cand_ts))
+            ref_start = max(20, min(int(duration - 32), cand_ts))
             if not _check_noncombat_liveness(video_path, ref_start, duration, min_score=32.0):
                 continue
 
+        ref_start, ref_end = find_peak_action_entry_offset(video_path, ref_start, duration, target_dur=25)
+        clip_dur_target = max(18, min(30, ref_end - ref_start))
+
         if any(abs(ref_start - ut) < 120 for ut in used_timestamps):
             continue
-        if _is_window_static_camera(video_path, ref_start, 35):
+        if _is_window_static_camera(video_path, ref_start, clip_dur_target):
             print(f"⏸️ [STATIC CAMERA FILTER] Skipped static/AFK window '{cand['moment_title']}' @ {ref_start}s")
             continue
 
         sec_title = synthesize_verified_clip_title(
             video_path,
-            (ref_start, ref_start + 35),
+            (ref_start, ref_start + clip_dur_target),
             game_title,
             parsed_chapters=parsed_chapters,
             fallback_title=cand["moment_title"],
@@ -1329,7 +1392,7 @@ def render_multiple_ai_discovered_shorts(
         out_p = render_vertical_short(
             video_path=video_path,
             start_sec=ref_start,
-            end_sec=ref_start + 35,
+            end_sec=ref_start + clip_dur_target,
             game_title=game_title,
             part_num=part_num,
             output_dir=output_dir,
@@ -1350,8 +1413,8 @@ def render_multiple_ai_discovered_shorts(
                 visual_extras_used += 1
             rendered_list.append({
                 "start_sec": int(ref_start),
-                "end_sec": int(ref_start + 35),
-                "duration": 35,
+                "end_sec": int(ref_start + clip_dur_target),
+                "duration": int(clip_dur_target),
                 "segments": None,
                 "moment_title": verified_t,
                 "output_file": out_p,
