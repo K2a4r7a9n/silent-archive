@@ -2115,7 +2115,14 @@ def get_channel_standard_schedule_slot(game_title, is_compilation=False, content
     tz_ny = zoneinfo.ZoneInfo("America/New_York")
     now_ny = datetime.now(tz_ny)
 
-    # Track occupied (date_str, hour, minute) and per-series daily counts/hours
+    from channel_router import resolve_target_channel as _rtc_slot
+    target_ch_key = _rtc_slot(
+        game_title=game_title,
+        is_ambiance=bool(is_ambiance),
+        is_short=False,
+    ).get("channel_key", "main")
+
+    # Track occupied (date_str, hour_int) and per-series daily counts/hours STRICTLY per target channel
     occupied_slots = set()          # (date_str, hour_int)
     series_daily_hours = {}         # (date_str, norm_series) -> list of hours
     all_daily_hours = {}            # date_str -> list of hours
@@ -2157,6 +2164,12 @@ def get_channel_standard_schedule_slot(game_title, is_compilation=False, content
                     if "#shorts" in t_title.lower():
                         continue
                     g_name = (it.get("game_title") or it.get("game") or t_title.split(" - ")[0] or "")
+                    it_is_amb = bool(it.get("is_ambiance") or "ambien" in t_title.lower() or "ambian" in t_title.lower())
+                    it_ch_key = it.get("target_channel_key") or _rtc_slot(
+                        game_title=g_name, is_ambiance=it_is_amb, is_short=False
+                    ).get("channel_key", "main")
+                    if it_ch_key != target_ch_key:
+                        continue
                     s_key = _norm_series(g_name)
                     it_part = it.get("part_num") or it.get("part")
                     it_part_int = None
@@ -4543,6 +4556,8 @@ def _process_video_file_impl(video_path):
         res_label=res_tag,
         fps_label=fps_tag,
         has_live_commentary=has_live_commentary,
+        channel_key=ch_key_pl,
+        is_ambiance=is_ambiance,
     )
     hashtags = build_youtube_hashtags(
         game_title=game_title,
@@ -4551,6 +4566,8 @@ def _process_video_file_impl(video_path):
         is_afk=is_afk,
         res_label=res_tag,
         has_live_commentary=has_live_commentary,
+        channel_key=ch_key_pl,
+        is_ambiance=is_ambiance,
     )
 
     date_note = f" ({date_title})" if (is_afk and date_title) else ""
@@ -4820,10 +4837,10 @@ def _gatekeeper_fail_signature(pkg_dict: dict, pkg_path: str = "") -> str:
     return f"{v_p}|{v_mt:.1f}|{t_p}|{t_mt:.1f}|{pkg_dict.get('title', '')}|{sh_st}"
 
 
-def _daily_longform_upload_cap_reached(max_per_utc_day: int = 7) -> bool:
+def _daily_longform_upload_cap_reached(max_per_utc_day: int = 7, channel_key: str = "main") -> bool:
     """
-    Caps automated long-form uploads at 7 per UTC day so burst backlog flushes
-    do not trip YouTube's rolling 24h channel video or thumbnail caps and starve Shorts.
+    Caps automated long-form uploads at 7 per UTC day *per channel* so burst backlog flushes
+    on one channel never exhaust YouTube's rolling 24h channel caps or starve other channels.
     """
     today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     cap_path = os.path.join(QUEUE_DIR, ".daily_longform_upload_cap.json")
@@ -4832,26 +4849,35 @@ def _daily_longform_upload_cap_reached(max_per_utc_day: int = 7) -> bool:
             with open(cap_path, "r") as f:
                 data = json.load(f) or {}
             if data.get("date") == today_utc:
-                return int(data.get("count", 0)) >= int(max_per_utc_day)
+                by_ch = data.get("by_channel")
+                if isinstance(by_ch, dict):
+                    return int(by_ch.get(channel_key, 0) or 0) >= int(max_per_utc_day)
+                if channel_key == "main":
+                    return int(data.get("count", 0) or 0) >= int(max_per_utc_day)
     except Exception:
         pass
     return False
 
 
-def _record_daily_longform_upload() -> None:
+def _record_daily_longform_upload(channel_key: str = "main") -> None:
     today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     cap_path = os.path.join(QUEUE_DIR, ".daily_longform_upload_cap.json")
     try:
         os.makedirs(QUEUE_DIR, exist_ok=True)
-        cnt = 0
+        by_ch = {}
         if os.path.exists(cap_path):
             with open(cap_path, "r") as f:
                 data = json.load(f) or {}
             if data.get("date") == today_utc:
-                cnt = int(data.get("count", 0))
+                raw_bc = data.get("by_channel")
+                if isinstance(raw_bc, dict):
+                    by_ch = {str(k): int(v or 0) for k, v in raw_bc.items()}
+                elif int(data.get("count", 0) or 0) > 0:
+                    by_ch["main"] = int(data["count"])
+        by_ch[channel_key] = int(by_ch.get(channel_key, 0)) + 1
         tmp_c = f"{cap_path}.tmp.{os.getpid()}"
         with open(tmp_c, "w") as f:
-            json.dump({"date": today_utc, "count": cnt + 1, "updated_at": datetime.now(timezone.utc).isoformat()}, f, indent=2)
+            json.dump({"date": today_utc, "count": sum(by_ch.values()), "by_channel": by_ch, "updated_at": datetime.now(timezone.utc).isoformat()}, f, indent=2)
         os.replace(tmp_c, cap_path)
     except Exception:
         pass
@@ -4939,7 +4965,14 @@ def process_staged_package(pkg_path):
     description = pkg.get("description")
     pub_iso = pkg.get("scheduled_iso") or pkg.get("scheduled_time")
     pub_date = pkg.get("scheduled_date") or (pub_iso[:10] if pub_iso else "")
-    target_playlist_id = pkg.get("playlist_id") or (AFK_PLAYLIST_ID if is_afk else GAME_SIGNATURES.get(game_title, {}).get("playlist_id", ""))
+    from channel_router import resolve_target_channel as _rtc_sp, get_channel_playlist_id as _gcp_sp
+    _sp_ch_key = pkg.get("target_channel_key") or _rtc_sp(
+        game_title=game_title, is_ambiance=bool(pkg.get("is_ambiance")), is_short=False
+    ).get("channel_key", "main")
+    if _sp_ch_key != "main":
+        target_playlist_id = pkg.get("playlist_id") or _gcp_sp(_sp_ch_key, game_title)
+    else:
+        target_playlist_id = pkg.get("playlist_id") or (AFK_PLAYLIST_ID if is_afk else GAME_SIGNATURES.get(game_title, {}).get("playlist_id", ""))
     chapters = pkg.get("chapters", [])
 
     # 7.8 Complete-Package Readiness Upgrade (Collector Poster required; Voice Intro & Outro opportunistic)
@@ -5334,6 +5367,7 @@ def process_staged_package(pkg_path):
         subtitle=pkg.get("dynamic_subtitle", ""),
         is_mobile=is_afk,
         has_live_commentary=bool(pkg.get("has_live_commentary", False)),
+        channel_key=target_ch_key,
     )
     pre_armed_publish_at = False
     initial_status = {
@@ -5432,8 +5466,8 @@ def process_staged_package(pkg_path):
     video_id = response.get("id")
     logger.info(f"✅ Video Uploaded! ID: {video_id}")
     ledger.record_usage(ACTIVE_TOKEN_NAME, "upload")
-    _record_daily_longform_upload()
-    if not is_priority_launch_game(game_title):
+    _record_daily_longform_upload(channel_key=target_ch_key)
+    if target_ch_key == "main" and not is_priority_launch_game(game_title):
         _record_non_priority_upload()
     state_machine.transition(game_title, part_num, "UPLOADED", {"video_id": video_id})
 
@@ -5761,7 +5795,14 @@ def ensure_episode_shorts_generated(pkg: dict, pkg_path: str = None, uploaded_vi
     t_str = (pkg.get("title") or "").lower()
     q_badge = "Native Mobile 120FPS" if is_afk else ("1440p 60FPS" if "1440p" in t_str else ("1080p 60FPS" if "1080p" in t_str else "4K 60FPS"))
     video_id = uploaded_video_id or pkg.get("youtube_video_id") or pkg.get("video_id")
-    target_playlist_id = pkg.get("playlist_id") or (AFK_PLAYLIST_ID if is_afk else GAME_SIGNATURES.get(game_title, {}).get("playlist_id", ""))
+    from channel_router import resolve_target_channel as _rtc_sh, get_channel_playlist_id as _gcp_sh
+    _ep_ch_key = pkg.get("target_channel_key") or _rtc_sh(
+        game_title=game_title, is_ambiance=bool(pkg.get("is_ambiance")), is_short=False
+    ).get("channel_key", "main")
+    if _ep_ch_key != "main":
+        target_playlist_id = pkg.get("playlist_id") or _gcp_sh(_ep_ch_key, game_title)
+    else:
+        target_playlist_id = pkg.get("playlist_id") or (AFK_PLAYLIST_ID if is_afk else GAME_SIGNATURES.get(game_title, {}).get("playlist_id", ""))
     chapters = pkg.get("chapters", [])
 
     shorts_sched_file = os.path.join(BASE_DIR, "shorts_schedule.json")
@@ -5937,7 +5978,8 @@ def reconcile_past_due_queue_schedules() -> int:
     now_utc = datetime.now(timezone.utc)
     cutoff_utc = now_utc + timedelta(minutes=25)
 
-    occupied = set()
+    from channel_router import resolve_target_channel as _rtc_rec
+    occupied_by_ch = {"main": set(), "mobile": set(), "ambience": set()}
     by_series = {}
     updated = 0
     for qf in os.listdir(QUEUE_DIR):
@@ -5953,6 +5995,13 @@ def reconcile_past_due_queue_schedules() -> int:
                 d["status"] = "uploaded"
                 with open(qp, "w") as fw:
                     json.dump(d, fw, indent=2)
+            pkg_ch = d.get("target_channel_key") or _rtc_rec(
+                game_title=d.get("game_title") or "",
+                is_ambiance=bool(d.get("is_ambiance") or "ambien" in str(d.get("title", "")).lower()),
+                is_short=False,
+                filename=qf,
+            ).get("channel_key", "main")
+            occupied = occupied_by_ch.setdefault(pkg_ch, set())
             s_iso = d.get("scheduled_iso") or d.get("scheduled_time")
             if d.get("youtube_video_id") and s_iso and s_iso > now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"):
                 occupied.add(s_iso)
@@ -5983,14 +6032,15 @@ def reconcile_past_due_queue_schedules() -> int:
                     p_sort_v = int(float(d.get("part_num") or 9999))
                 except Exception:
                     p_sort_v = 9999
-                by_series.setdefault(gm, []).append((p_sort_v, qp, d))
+                by_series.setdefault((pkg_ch, gm), []).append((p_sort_v, qp, d))
         except Exception:
             pass
 
-    # Process priority launch game (GTA VI) first, then other series
-    ordered_games = sorted(by_series.keys(), key=lambda g: (0 if is_priority_launch_game(g) else 1, g))
-    for gm in ordered_games:
-        eps = sorted(by_series[gm], key=lambda x: x[0])
+    # Process priority launch game (GTA VI) first, scoped strictly to each channel's own occupied calendar
+    ordered_keys = sorted(by_series.keys(), key=lambda cg: (0 if cg[0] == "main" else 1, 0 if is_priority_launch_game(cg[1]) else 1, cg[1]))
+    for pkg_ch, gm in ordered_keys:
+        occupied = occupied_by_ch.setdefault(pkg_ch, set())
+        eps = sorted(by_series[(pkg_ch, gm)], key=lambda x: x[0])
         needs_roll = False
         prev_dt = None
         for _, _, d in eps:
@@ -6075,10 +6125,15 @@ def upload_pending_shorts_from_queue(max_uploads=2):
     if not ready_items:
         return 0
 
-    # Auto-preempt older lower-priority backlog Shorts if a flagship GTA VI Short is scheduled later
+    # Auto-preempt older lower-priority backlog Shorts within the MAIN channel if GTA VI is scheduled later
     try:
-        gta_dates = [str(s.get("release_date") or "9999") for s in ready_items if is_priority_launch_game(s.get("game") or s.get("title") or "")]
-        non_gta_dates = [str(s.get("release_date") or "9999") for s in ready_items if not is_priority_launch_game(s.get("game") or s.get("title") or "")]
+        from channel_router import resolve_target_channel as _rtc_pre
+        main_ready = [
+            s for s in ready_items
+            if (s.get("target_channel_key") or _rtc_pre(game_title=s.get("game") or "", is_short=True, filename=s.get("file", "")).get("channel_key", "main")) == "main"
+        ]
+        gta_dates = [str(s.get("release_date") or "9999") for s in main_ready if is_priority_launch_game(s.get("game") or s.get("title") or "")]
+        non_gta_dates = [str(s.get("release_date") or "9999") for s in main_ready if not is_priority_launch_game(s.get("game") or s.get("title") or "")]
         if gta_dates and non_gta_dates and min(non_gta_dates) < max(gta_dates):
             from shorts_manager import rebalance_shorts_schedule
             rebalance_shorts_schedule(BASE_DIR)
@@ -6326,7 +6381,9 @@ def upload_pending_shorts_from_queue(max_uploads=2):
                 occupied_slots = {
                     str(s.get("release_date", "")).strip()
                     for s in (data.get("scheduled_shorts") or [])
-                    if s.get("status") in ("scheduled", "ready_for_upload") and s.get("release_date")
+                    if s.get("status") in ("scheduled", "ready_for_upload")
+                    and s.get("release_date")
+                    and (s.get("target_channel_key") or resolve_target_channel(game_title=s.get("game") or "", is_short=True, filename=s.get("file", "")).get("channel_key", "main")) == sh_ch_key
                 }
                 earliest_open = None
                 slot_hours = [(23, 30), (17, 0)] if is_priority_launch_game(item.get("game", "")) else [(17, 0), (23, 30)]
@@ -7341,21 +7398,29 @@ def run_watcher_loop():
                     except Exception as sh_pre_err:
                         logger.warning(f"Priority daily Short upload check note: {sh_pre_err}")
 
-                # Check quota upfront across ALL discovered tokens so we don't re-run Gatekeeper every 10s when quota is exhausted
+                # Check quota upfront across ALL discovered tokens (also allow non-main staged packages to proceed independently)
+                from channel_router import resolve_target_channel as _rtc_loop
                 _q_ledger = QuotaLedger()
                 _, _best_rem_for_upload = _q_ledger.select_token("upload")
-                if _best_rem_for_upload >= 1650 and _read_queue_cooldown(".yt_upload_cooldown.json") == 0:
+                has_non_main_staged = any(
+                    (pdata.get("target_channel_key") or _rtc_loop(game_title=pdata.get("game_title") or "", is_ambiance=bool(pdata.get("is_ambiance"))).get("channel_key", "main")) != "main"
+                    for _, _, _, pdata in staged_candidates
+                )
+                if (_best_rem_for_upload >= 1650 or has_non_main_staged) and _read_queue_cooldown(".yt_upload_cooldown.json") == 0:
                     for _, qf, qp, pdata in staged_candidates:
-                        if _daily_longform_upload_cap_reached():
+                        g_item = pdata.get("game_title") or ""
+                        pkg_ch_k = pdata.get("target_channel_key") or _rtc_loop(
+                            game_title=g_item, is_ambiance=bool(pdata.get("is_ambiance"))
+                        ).get("channel_key", "main")
+                        if _daily_longform_upload_cap_reached(channel_key=pkg_ch_k):
                             if (now_epoch - last_daily_lf_cap_log_epoch) >= 1800.0:
                                 logger.info(
-                                    "🛡️ [DAILY LONG-FORM PACING CAP] Daily long-form pacing cap (7/day) reached — "
-                                    "preserving rolling 24h YouTube upload & thumbnail headroom for daily Shorts."
+                                    f"🛡️ [DAILY LONG-FORM PACING CAP] Daily long-form pacing cap (7/day) reached for channel '{pkg_ch_k}' — "
+                                    f"preserving rolling 24h upload headroom while leaving other channels unblocked."
                                 )
                                 last_daily_lf_cap_log_epoch = now_epoch
-                            break
+                            continue
                         try:
-                            g_item = pdata.get("game_title") or ""
                             p_item_num = pdata.get("part_num") or 0
                             last_auth_try = float(pdata.get("_last_auth_retry_epoch", 0))
                             if last_auth_try > 0 and (now_epoch - last_auth_try) < 300 and token_mtime < last_auth_try:
@@ -7376,13 +7441,15 @@ def run_watcher_loop():
                                         f"⏳ [SEQUENTIAL PART GATE] Holding '{qf}' ({g_item} Part {p_item_num}) until earlier Part {blocking_pt} completes & uploads."
                                     )
                                 continue
-                            if not is_priority_launch_game(g_item) and _non_priority_upload_cap_reached():
+                            if pkg_ch_k == "main" and not is_priority_launch_game(g_item) and _non_priority_upload_cap_reached():
                                 if (now_epoch - last_non_pri_cap_log_epoch) >= 1800.0:
                                     logger.info(
                                         f"🛡️ [GTA VI LAUNCH CAP RESERVATION] Daily non-priority cap (4/day) reached — "
-                                        f"holding '{qf}' while reserving remaining YouTube upload quota exclusively for Grand Theft Auto VI."
+                                        f"holding '{qf}' while reserving remaining main-channel upload quota exclusively for Grand Theft Auto VI."
                                     )
                                     last_non_pri_cap_log_epoch = now_epoch
+                                continue
+                            if pkg_ch_k == "main" and _best_rem_for_upload < 1650:
                                 continue
                             logger.info(f"📤 [STAGED PACKAGE DETECTED] Found complete staged package: {qf}. Processing upload...")
                             write_heartbeat(status=f"UPLOADING_STAGED: {qf}", current_file=qf)

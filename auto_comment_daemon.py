@@ -145,7 +145,19 @@ def extract_chapters_from_text(text):
         return "\n".join(ch_lines)
     return ""
 
-def get_playlist_for_game(title, description=None):
+def get_playlist_for_game(title, description=None, channel_key=None):
+    eff_ch = (channel_key or "main").strip().lower()
+    if eff_ch and eff_ch != "main":
+        try:
+            from channel_router import get_channel_playlist_id, get_channel_branding_info
+            pl_id = get_channel_playlist_id(eff_ch, game_title=title or "")
+            branding = get_channel_branding_info(eff_ch)
+            ch_url = branding.get("channel_url") or "https://www.youtube.com"
+            label = "Ambience" if eff_ch == "ambience" else ("AFK Journey" if "afk" in (title or "").lower() else "Mobile Archive")
+            pl_url = f"https://www.youtube.com/playlist?list={pl_id}" if pl_id else f"{ch_url}/playlists"
+            return label, pl_url
+        except Exception:
+            pass
     t_lower = (title or "").lower()
     reg_path = os.path.join(BASE_DIR, "channel_playlists.json")
     if os.path.exists(reg_path):
@@ -290,7 +302,7 @@ def _build_curiosity_loop_hook(matched_game: str, clean_title: str, subtitle: st
     return f"💬 Which moment or battle in {hook_sub} stood out most to you? Vote (A, B, C, or D) or jump to any chapter below 👇"
 
 
-def build_comment_text(title, video_id, description=None, next_video_url=None, prev_video_url=None):
+def build_comment_text(title, video_id, description=None, next_video_url=None, prev_video_url=None, channel_key=None):
     """
     Builds an engaging, high-conversion pinned comment with an above-the-fold micro-question & interactive poll:
     - For Shorts: Leads on Line 1 with a game-specific gamer question, then links directly to Parent Full Episode
@@ -299,8 +311,17 @@ def build_comment_text(title, video_id, description=None, next_video_url=None, p
       & Previous Episode (Part N-1), embeds real chapter timestamps, dynamic 4-option Episode Poll (A/B/C/D), and Subscribe CTA.
     - Strictly 0% occurrences of 'walkthrough'.
     """
+    eff_ch = (channel_key or "main").strip().lower()
+    try:
+        from channel_router import get_channel_branding_info
+        ch_branding = get_channel_branding_info(eff_ch)
+    except Exception:
+        ch_branding = {}
+    ch_display_name = ch_branding.get("name") or "The Silent Game Archive"
+    ch_subscribe_url = ch_branding.get("subscribe_url") or "https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1"
+
     clean_title = title.replace("Walkthrough", "Playthrough").replace("walkthrough", "playthrough")
-    matched_game, pl_url = get_playlist_for_game(clean_title, description=description)
+    matched_game, pl_url = get_playlist_for_game(clean_title, description=description, channel_key=eff_ch)
     is_afk = "afk journey" in clean_title.lower()
     has_live_comms = "live comms" in clean_title.lower() or "live tactical commentary" in (description or "").lower()
 
@@ -350,8 +371,8 @@ def build_comment_text(title, video_id, description=None, next_video_url=None, p
             f"A) More Story & Action Highlights 🔥\n"
             f"B) Open-World Chaos & Dynamic Events ⚡\n"
             f"C) Full Uncut Playthrough Episodes 🎬\n\n"
-            f"🔔 Subscribe to The Silent Game Archive for daily {fps_badge} gameplay ({sub_mode_note}):\n"
-            f"https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1"
+            f"🔔 Subscribe to {ch_display_name} for daily {fps_badge} gameplay ({sub_mode_note}):\n"
+            f"{ch_subscribe_url}"
         )
 
     # 2. Long-Form Episode Navigation, Above-the-Fold Micro-Question, Two-Way Bridge & Dynamic 4-Option Poll
@@ -414,15 +435,104 @@ def build_comment_text(title, video_id, description=None, next_video_url=None, p
     if has_live_comms:
         comment_sections.append(
             f"👍 If you enjoy high-intensity {'Native Mobile 120FPS' if is_afk else '4K 60FPS'} gameplay & live tactical callouts, leave a like to support the archive!\n"
-            f"🔔 Subscribe for daily 4K releases: https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1"
+            f"🔔 Subscribe for daily 4K releases: {ch_subscribe_url}"
         )
     else:
         comment_sections.append(
             f"👍 If you enjoy peaceful, ultra-high-fidelity {'Native Mobile 120FPS' if is_afk else '4K 60FPS'} gameplay with zero commentary, leave a like to support the archive!\n"
-            f"🔔 Subscribe for daily silent releases: https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1"
+            f"🔔 Subscribe for daily silent releases: {ch_subscribe_url}"
         )
 
     return "\n\n".join(comment_sections)
+
+
+def run_comment_check_non_main_channels(state):
+    """Independently check & post pinned navigation comments for non-main channels ('mobile', 'ambience')."""
+    try:
+        from channel_router import load_channels_config, is_channel_ready_for_upload
+    except Exception:
+        return 0
+    cfg_all = load_channels_config().get("channels", {})
+    commented_ids = state.setdefault("commented_video_ids", [])
+    added = 0
+    for ch_key in ("mobile", "ambience"):
+        ready, _reason = is_channel_ready_for_upload(ch_key)
+        if not ready:
+            continue
+        ch_cfg = cfg_all.get(ch_key, {})
+        expected_cid = str(ch_cfg.get("channel_id") or "").strip()
+        token_rel = str(ch_cfg.get("token_file") or "").strip()
+        if not expected_cid or not token_rel:
+            continue
+        token_path = token_rel if os.path.isabs(token_rel) else os.path.join(BASE_DIR, token_rel)
+        if not os.path.exists(token_path):
+            continue
+        try:
+            creds = Credentials.from_authorized_user_file(token_path)
+            if creds and creds.expired and creds.refresh_token:
+                creds.refresh(Request())
+                with open(token_path, "w") as tf:
+                    tf.write(creds.to_json())
+            yt = googleapiclient.discovery.build("youtube", "v3", credentials=creds)
+            ch_resp = yt.channels().list(part="id,contentDetails", mine=True).execute()
+            ch_items = ch_resp.get("items", [])
+            if not ch_items:
+                continue
+            actual_cid = str(ch_items[0].get("id") or "").strip()
+            if actual_cid != expected_cid:
+                print(f"[AUTO COMMENT DAEMON] Token mismatch for {ch_key}: expected {expected_cid}, got {actual_cid}; skipping.")
+                continue
+            uploads_pl = ch_items[0].get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads")
+            if not uploads_pl:
+                continue
+            pl_resp = yt.playlistItems().list(part="contentDetails", playlistId=uploads_pl, maxResults=20).execute()
+            vid_ids = [
+                it.get("contentDetails", {}).get("videoId")
+                for it in pl_resp.get("items", [])
+                if it.get("contentDetails", {}).get("videoId") and it.get("contentDetails", {}).get("videoId") not in commented_ids
+            ]
+            if not vid_ids:
+                continue
+            v_resp = yt.videos().list(part="snippet,status", id=",".join(vid_ids[:20])).execute()
+            for v in v_resp.get("items", []):
+                vid_id = v.get("id")
+                snip = v.get("snippet", {})
+                status = v.get("status", {})
+                if not vid_id or status.get("privacyStatus") != "public":
+                    continue
+                if str(snip.get("channelId") or "").strip() != expected_cid:
+                    continue
+                try:
+                    ct_resp = yt.commentThreads().list(part="snippet", videoId=vid_id, maxResults=20).execute()
+                    has_owner_comment = any(
+                        str(it.get("snippet", {}).get("topLevelComment", {}).get("snippet", {}).get("authorChannelId", {}).get("value") or "").strip() == expected_cid
+                        for it in ct_resp.get("items", [])
+                    )
+                    if has_owner_comment:
+                        commented_ids.append(vid_id)
+                        continue
+                except Exception:
+                    pass
+                title = snip.get("title", "")
+                desc = snip.get("description", "")
+                comment_text = build_comment_text(title, vid_id, description=desc, channel_key=ch_key)
+                comment_text = re.sub(r"\bwalk-?through\b|\bwalkthru\b", "Playthrough", comment_text, flags=re.IGNORECASE)
+                yt.commentThreads().insert(
+                    part="snippet",
+                    body={
+                        "snippet": {
+                            "videoId": vid_id,
+                            "topLevelComment": {"snippet": {"textOriginal": comment_text}},
+                        }
+                    },
+                ).execute()
+                commented_ids.append(vid_id)
+                added += 1
+                print(f"[AUTO COMMENT DAEMON] [{ch_key}] Posted pinned navigation comment on {vid_id}: {title[:60]}")
+        except Exception as ch_err:
+            print(f"[AUTO COMMENT DAEMON] [{ch_key}] Check note: {ch_err}")
+    return added
+
 
 def run_comment_check():
     clients = get_authenticated_clients()
@@ -639,6 +749,7 @@ def run_comment_check():
 
     state["commented_video_ids"] = commented_ids
     state["last_run"] = datetime.now(timezone.utc).isoformat()
+    newly_commented += run_comment_check_non_main_channels(state)
     save_state(state)
     print(f"[AUTO COMMENT DAEMON] Run complete. Newly commented/upgraded videos: {newly_commented}\n")
 

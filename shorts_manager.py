@@ -105,13 +105,30 @@ def _normalize_series_alias(name: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def get_next_available_slot(schedule_data, game_title=""):
-    """Finds the next unassigned 2/day Shorts slot (17:00, 23:30 UTC), fast-tracking GTA VI."""
+def get_next_available_slot(schedule_data, game_title="", channel_key=None):
+    """Finds the next unassigned 2/day Shorts slot (17:00, 23:30 UTC) scoped strictly to the target channel."""
+    from channel_router import resolve_target_channel
+    target_ch = channel_key or resolve_target_channel(game_title=game_title, is_short=True).get("channel_key", "main")
     items = schedule_data.get("scheduled_shorts", [])
-    occupied = {str(s.get("release_date", "")).strip() for s in items if s.get("release_date")}
+    occupied = set()
+    for s in items:
+        if not s.get("release_date"):
+            continue
+        if s.get("target_channel_key"):
+            s_ch = str(s.get("target_channel_key")).strip().lower()
+        elif s.get("video_id") or s.get("status") in ("scheduled", "published", "uploaded"):
+            s_ch = "main"
+        else:
+            s_ch = resolve_target_channel(
+                game_title=s.get("game", ""),
+                is_short=True,
+                filename=s.get("file", ""),
+            ).get("channel_key", "main")
+        if s_ch == target_ch:
+            occupied.add(str(s.get("release_date", "")).strip())
     now_utc = datetime.now(timezone.utc)
     g_low = (game_title or "").lower()
-    is_gta = any(k in g_low for k in ("grand theft auto", "gta vi", "gta 6", "gtavi", "gta6"))
+    is_gta = (target_ch == "main") and any(k in g_low for k in ("grand theft auto", "gta vi", "gta 6", "gtavi", "gta6"))
     windows = [(23, 30), (17, 0)] if is_gta else [(17, 0), (23, 30)]
     start_day = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
     for d_off in range(365):
@@ -932,9 +949,11 @@ def rebalance_shorts_schedule(base_dir: str = None) -> dict:
                     pass
 
     locked_items = []
-    occupied_slots = set()
+    occupied_by_ch = defaultdict(set)
     ready_pool = []
     seen_files = set()
+
+    from channel_router import resolve_target_channel as _rtc_rebal
 
     for it in all_items:
         fn = it.get("file", "")
@@ -942,9 +961,15 @@ def rebalance_shorts_schedule(base_dir: str = None) -> dict:
             continue
         seen_files.add(fn)
         st = it.get("status", "")
+        if it.get("target_channel_key"):
+            it_ch = str(it.get("target_channel_key")).strip().lower()
+        elif it.get("video_id") or st in ("scheduled", "published", "uploaded"):
+            it_ch = "main"
+        else:
+            it_ch = _rtc_rebal(game_title=it.get("game", ""), is_short=True, filename=fn).get("channel_key", "main")
         if it.get("video_id") or st in ("published", "uploaded", "quarantined_failed_audit", "skipped_low_energy"):
             if it.get("video_id") and it.get("release_date"):
-                occupied_slots.add(it["release_date"])
+                occupied_by_ch[it_ch].add(it["release_date"])
             locked_items.append(it)
             continue
 
@@ -1025,35 +1050,17 @@ def rebalance_shorts_schedule(base_dir: str = None) -> dict:
         it["status"] = "ready_for_upload"
         ready_pool.append(it)
 
-    # Separate Tier-1 GTA VI vs Tier-2 Closed-Loop Winner Series vs Tier-3 Standard Backlog
-    gta_by_part = defaultdict(list)
-    by_series = defaultdict(list)
+    # Partition ready_pool cleanly by target channel so each YouTube channel runs an independent 2/day Shorts schedule
+    by_ch_pool = defaultdict(list)
     for it in ready_pool:
-        gm_l = _normalize_series_alias(it.get("game") or "")
-        if "grand theft auto" in gm_l or "gta" in gm_l:
-            it["priority_tier"] = 1
-            p_key = int(float(it.get("part") or 1))
-            gta_by_part[p_key].append(it)
-        else:
-            by_series[gm_l].append(it)
+        ch_k = it.get("target_channel_key") or _rtc_rebal(
+            game_title=it.get("game") or "", is_short=True, filename=it.get("file", "")
+        ).get("channel_key", "main")
+        it["target_channel_key"] = ch_k
+        by_ch_pool[ch_k].append(it)
 
-    for p_key in gta_by_part:
-        gta_by_part[p_key].sort(
-            key=lambda x: (-float(x.get("viral_score") or 0), x.get("parent_timestamp_sec") or 0)
-        )
-    gta_part_queues = [deque(gta_by_part[k]) for k in sorted(gta_by_part.keys())]
-    gta_shorts = []
-    while any(gta_part_queues):
-        for pq in gta_part_queues:
-            if pq:
-                gta_shorts.append(pq.popleft())
-
-    for gm_l in by_series:
-        by_series[gm_l].sort(key=lambda x: (-int(float(x.get("part") or 1)), -float(x.get("viral_score") or 0), x.get("file", "")))
-
-    # Order series queues: merge closed-loop Analytics winner series (normalized) as Tier-2 preempting Tier-3 older backlog
-    dynamic_winners = []
     signals_path = os.path.join(bdir, "channel_growth_signals.json")
+    dynamic_winners = []
     if os.path.exists(signals_path):
         try:
             sig_d = json.load(open(signals_path))
@@ -1075,62 +1082,108 @@ def rebalance_shorts_schedule(base_dir: str = None) -> dict:
         "marvel rivals",
     ]
     winner_set = set(dynamic_winners)
-    winner_keys = [k for k in dynamic_winners if k in by_series]
-    standard_order = [k for k in base_preferred_order if k in by_series and k not in winner_set] + sorted(
-        k for k in by_series if k not in winner_set and k not in base_preferred_order
-    )
 
-    def _interleave_series(keys_list, tier_num):
-        queues = deque([deque(by_series[k]) for k in keys_list if by_series[k]])
-        out_list = []
-        while queues:
-            q = queues.popleft()
-            itm = q.popleft()
-            itm["priority_tier"] = tier_num
-            out_list.append(itm)
-            if q:
-                queues.append(q)
-        return out_list
+    def _order_channel_ready(items_for_ch: list):
+        gta_by_part = defaultdict(list)
+        by_series = defaultdict(list)
+        for it in items_for_ch:
+            gm_l = _normalize_series_alias(it.get("game") or "")
+            if "grand theft auto" in gm_l or "gta" in gm_l:
+                it["priority_tier"] = 1
+                p_key = int(float(it.get("part") or 1))
+                gta_by_part[p_key].append(it)
+            else:
+                by_series[gm_l].append(it)
 
-    winner_others = _interleave_series(winner_keys, tier_num=2)
-    standard_others = _interleave_series(standard_order, tier_num=3)
+        for p_key in gta_by_part:
+            gta_by_part[p_key].sort(
+                key=lambda x: (-float(x.get("viral_score") or 0), x.get("parent_timestamp_sec") or 0)
+            )
+        gta_part_queues = [deque(gta_by_part[k]) for k in sorted(gta_by_part.keys())]
+        gta_shorts_ch = []
+        while any(gta_part_queues):
+            for pq in gta_part_queues:
+                if pq:
+                    gta_shorts_ch.append(pq.popleft())
 
-    # Preemption-aware interleaving:
-    # Wave 1 (Priority): Tier-1 GTA VI (~2/3 share) + Tier-2 Winner Series claim earliest open 3/day slots,
-    # automatically bumping Tier-3 older backlog Shorts behind them into later dates.
-    final_ready_order = []
-    gi, wi = 0, 0
-    step_idx = 0
-    while gi < len(gta_shorts) or wi < len(winner_others):
-        if gi < len(gta_shorts) and (wi >= len(winner_others) or (step_idx % 3 != 2)):
-            final_ready_order.append(gta_shorts[gi])
-            gi += 1
-        elif wi < len(winner_others):
-            final_ready_order.append(winner_others[wi])
-            wi += 1
-        step_idx += 1
-    final_ready_order.extend(standard_others)
-    interleaved_others = winner_others + standard_others
+        for gm_l in by_series:
+            by_series[gm_l].sort(key=lambda x: (-int(float(x.get("part") or 1)), -float(x.get("viral_score") or 0), x.get("file", "")))
 
-    # Assign clean 2-per-day Shorts slots: 17:00 UTC (12:00 PM EST) & 23:30 UTC (6:30 PM EST)
+        winner_keys = [k for k in dynamic_winners if k in by_series]
+        standard_order = [k for k in base_preferred_order if k in by_series and k not in winner_set] + sorted(
+            k for k in by_series if k not in winner_set and k not in base_preferred_order
+        )
+
+        def _interleave_series(keys_list, tier_num):
+            queues = deque([deque(by_series[k]) for k in keys_list if by_series[k]])
+            out_list = []
+            while queues:
+                q = queues.popleft()
+                itm = q.popleft()
+                itm["priority_tier"] = tier_num
+                out_list.append(itm)
+                if q:
+                    queues.append(q)
+            return out_list
+
+        w_others = _interleave_series(winner_keys, tier_num=2)
+        s_others = _interleave_series(standard_order, tier_num=3)
+
+        ordered_ch = []
+        gi, wi = 0, 0
+        step_idx = 0
+        while gi < len(gta_shorts_ch) or wi < len(w_others):
+            if gi < len(gta_shorts_ch) and (wi >= len(w_others) or (step_idx % 3 != 2)):
+                ordered_ch.append(gta_shorts_ch[gi])
+                gi += 1
+            elif wi < len(w_others):
+                ordered_ch.append(w_others[wi])
+                wi += 1
+            step_idx += 1
+        ordered_ch.extend(s_others)
+        return ordered_ch, len(gta_shorts_ch), len(w_others), len(s_others)
+
     now_utc = datetime.now(timezone.utc)
     slot_cursor_day = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
     daily_windows = [(17, 0), (23, 30)]
-    generated_slots = []
-    d_off = 0
-    while len(generated_slots) < len(final_ready_order) + 12:
-        cur_d = slot_cursor_day + timedelta(days=d_off)
-        for hh, mm in daily_windows:
-            cand_dt = cur_d.replace(hour=hh, minute=mm, second=0, microsecond=0)
-            if cand_dt <= now_utc + timedelta(minutes=30):
-                continue
-            iso_s = cand_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-            if iso_s not in occupied_slots:
-                generated_slots.append(iso_s)
-        d_off += 1
 
-    for idx, it in enumerate(final_ready_order):
-        it["release_date"] = generated_slots[idx]
+    final_ready_order = []
+    gta_total = 0
+    winner_total = 0
+    standard_total = 0
+    by_channel_ready = {}
+    earliest_slot_by_ch = {}
+
+    for ch_k in ("main", "mobile", "ambience"):
+        ch_items = by_ch_pool.get(ch_k, [])
+        if not ch_items:
+            continue
+        ordered_ch, g_n, w_n, s_n = _order_channel_ready(ch_items)
+        gta_total += g_n
+        winner_total += w_n
+        standard_total += s_n
+        ch_occ = occupied_by_ch[ch_k]
+        gen_ch_slots = []
+        d_off = 0
+        while len(gen_ch_slots) < len(ordered_ch) + 6:
+            cur_d = slot_cursor_day + timedelta(days=d_off)
+            for hh, mm in daily_windows:
+                cand_dt = cur_d.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                if cand_dt <= now_utc + timedelta(minutes=30):
+                    continue
+                iso_s = cand_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                if iso_s not in ch_occ:
+                    gen_ch_slots.append(iso_s)
+            d_off += 1
+        for idx_c, it in enumerate(ordered_ch):
+            it["release_date"] = gen_ch_slots[idx_c]
+        by_channel_ready[ch_k] = len(ordered_ch)
+        if ordered_ch:
+            earliest_slot_by_ch[ch_k] = ordered_ch[0]["release_date"]
+        final_ready_order.extend(ordered_ch)
+
+    final_ready_order.sort(key=lambda x: (x.get("release_date", "9999"), 0 if x.get("target_channel_key") == "main" else 1))
+    interleaved_total = winner_total + standard_total
 
     data["scheduled_shorts"] = locked_items + final_ready_order
     data["last_rebalanced_at"] = now_utc.isoformat()
@@ -1143,10 +1196,12 @@ def rebalance_shorts_schedule(base_dir: str = None) -> dict:
 
     return {
         "total_ready": len(final_ready_order),
-        "gta_ready": len(gta_shorts),
-        "winner_ready": len(winner_others),
-        "standard_ready": len(standard_others),
-        "other_series_ready": len(interleaved_others),
+        "by_channel_ready": by_channel_ready,
+        "earliest_slot_by_channel": earliest_slot_by_ch,
+        "gta_ready": gta_total,
+        "winner_ready": winner_total,
+        "standard_ready": standard_total,
+        "other_series_ready": interleaved_total,
         "daily_slots_per_day": 2,
         "daily_windows_utc": ["17:00", "23:30"],
         "mapped_count": mapping_summary.get("mapped_count", 0),

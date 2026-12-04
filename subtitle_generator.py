@@ -166,7 +166,7 @@ def generate_hybrid_vtt(chapters: list, out_path: str, speech_segments: list = N
     return out_path
 
 
-def build_multilang_localizations(title, description, game_title, part_num=1, subtitle="", is_mobile=False, has_live_commentary=False):
+def build_multilang_localizations(title, description, game_title, part_num=1, subtitle="", is_mobile=False, has_live_commentary=False, channel_key=None):
     """
     Builds a YouTube Data API v3 `localizations` dictionary for top global gaming markets
     (Spanish, Portuguese-BR, German, French, Japanese, Korean).
@@ -212,51 +212,61 @@ def build_multilang_localizations(title, description, game_title, part_num=1, su
     mode_ja = "環境音・風景アーカイブ" if is_amb_loc else ("実況プレイ動画" if is_live else "実況なし プレイ動画")
     mode_ko = "앰비언스·풍경 아카이브" if is_amb_loc else ("라이브 게임플레이" if is_live else "노코멘터리 게임플레이")
 
+    try:
+        from channel_router import resolve_target_channel, get_channel_branding_info
+        _loc_ch = channel_key or resolve_target_channel(game_title=game_title, is_ambiance=is_amb_loc).get("channel_key", "main")
+        _loc_brand = get_channel_branding_info(_loc_ch)
+        loc_ch_name = _loc_brand.get("name") or "The Silent Game Archive"
+        loc_sub_url = _loc_brand.get("subscribe_url") or "https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1"
+    except Exception:
+        loc_ch_name = "The Silent Game Archive"
+        loc_sub_url = "https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1"
+
     raw_langs = {
         "es": {
             "title": (f"{game_title}{amb_lead} | {mode_es} ({fmt_en})" if is_amb_loc else f"{game_title} - Parte {part_num}{sub_suffix} | {mode_es} ({fmt_en})"),
             "description": (
                 f"{'Archivo de ambiente completo' if is_amb_loc else 'Gameplay completo'} de {game_title} ({clean_sub if is_amb_loc else f'Parte {part_num}{sub_suffix}'}) en {fmt_en} ({mode_es.lower()}).\n"
-                f"Archivo preservado por The Silent Game Archive.{chapters_block}\n\n"
-                f"🔔 Suscríbete: https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1"
+                f"Archivo preservado por {loc_ch_name}.{chapters_block}\n\n"
+                f"🔔 Suscríbete: {loc_sub_url}"
             )
         },
         "pt-BR": {
             "title": (f"{game_title}{amb_lead} | {mode_pt} ({fmt_en})" if is_amb_loc else f"{game_title} - Parte {part_num}{sub_suffix} | {mode_pt} ({fmt_en})"),
             "description": (
                 f"{'Arquivo de ambiente completo' if is_amb_loc else 'Gameplay completo'} de {game_title} ({clean_sub if is_amb_loc else f'Parte {part_num}{sub_suffix}'}) em {fmt_en} ({mode_pt.lower()}).\n"
-                f"Arquivo preservado por The Silent Game Archive.{chapters_block}\n\n"
-                f"🔔 Inscreva-se: https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1"
+                f"Arquivo preservado por {loc_ch_name}.{chapters_block}\n\n"
+                f"🔔 Inscreva-se: {loc_sub_url}"
             )
         },
         "de": {
             "title": (f"{game_title}{amb_lead} | {mode_de} ({fmt_en})" if is_amb_loc else f"{game_title} - Teil {part_num}{sub_suffix} | {mode_de} ({fmt_en})"),
             "description": (
                 f"Komplettes {game_title} {'Ambiente-Archiv' if is_amb_loc else 'Gameplay'} ({clean_sub if is_amb_loc else f'Teil {part_num}{sub_suffix}'}) in {fmt_en} ({mode_de}).\n"
-                f"Archiviert von The Silent Game Archive.{chapters_block}\n\n"
-                f"🔔 Abonnieren: https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1"
+                f"Archiviert von {loc_ch_name}.{chapters_block}\n\n"
+                f"🔔 Abonnieren: {loc_sub_url}"
             )
         },
         "fr": {
             "title": (f"{game_title}{amb_lead} | {mode_fr} ({fmt_en})" if is_amb_loc else f"{game_title} - Partie {part_num}{sub_suffix} | {mode_fr} ({fmt_en})"),
             "description": (
                 f"{'Archive d ambiance complète' if is_amb_loc else 'Gameplay complet'} de {game_title} ({clean_sub if is_amb_loc else f'Partie {part_num}{sub_suffix}'}) en {fmt_en} ({mode_fr.lower()}).\n"
-                f"Archive préservée par The Silent Game Archive.{chapters_block}\n\n"
-                f"🔔 Abonnez-vous : https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1"
+                f"Archive préservée par {loc_ch_name}.{chapters_block}\n\n"
+                f"🔔 Abonnez-vous : {loc_sub_url}"
             )
         },
         "ja": {
             "title": (f"{game_title}{amb_lead} | {mode_ja} ({fmt_en})" if is_amb_loc else f"{game_title} - Part {part_num}{sub_suffix} | {mode_ja} ({fmt_en})"),
             "description": (
                 f"{game_title} ({clean_sub if is_amb_loc else f'Part {part_num}{sub_suffix}'}) の{fmt_en}・{mode_ja}です。{chapters_block}\n\n"
-                f"🔔 チャンネル登録: https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1"
+                f"🔔 チャンネル登録: {loc_sub_url}"
             )
         },
         "ko": {
             "title": (f"{game_title}{amb_lead} | {mode_ko} ({fmt_en})" if is_amb_loc else f"{game_title} - Part {part_num}{sub_suffix} | {mode_ko} ({fmt_en})"),
             "description": (
                 f"{game_title} ({clean_sub if is_amb_loc else f'Part {part_num}{sub_suffix}'}) {fmt_en} {mode_ko}입니다.{chapters_block}\n\n"
-                f"🔔 구독하기: https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1"
+                f"🔔 구독하기: {loc_sub_url}"
             )
         }
     }

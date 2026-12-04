@@ -228,8 +228,15 @@ def run_all_invariant_checks() -> int:
         fail(f"Expected >= 8 ready GTA VI Shorts across Parts 1..12, found {len(gta_ready_shorts)}")
     if len(distinct_games) < 4:
         fail(f"Shorts queue lacks multi-series variety (found only {distinct_games})")
-    if ready_shorts and "grand theft auto" not in str(ready_shorts[0].get("game", "")).lower():
-        fail(f"First ready Short is '{ready_shorts[0].get('game')}', expected Grand Theft Auto VI!")
+    main_ready_shorts = [s for s in ready_shorts if (s.get("target_channel_key") or "main") == "main"]
+    if main_ready_shorts and "grand theft auto" not in str(main_ready_shorts[0].get("game", "")).lower():
+        fail(f"First Main-channel ready Short is '{main_ready_shorts[0].get('game')}', expected Grand Theft Auto VI!")
+    mobile_ready_shorts = [s for s in ready_shorts if s.get("target_channel_key") == "mobile"]
+    for ms in mobile_ready_shorts:
+        m_desc = str(ms.get("desc", "")).lower()
+        m_tags = [str(t).lower() for t in ms.get("tags", [])]
+        if "thesilentgamearchive" in m_desc or "the silent game archive" in m_desc or any("the silent game archive" in t for t in m_tags):
+            fail(f"Mobile Short {ms.get('file')} leaked Main-channel branding in desc/tags!")
     for s in ready_shorts[:25]:
         fp = os.path.join(BASE_DIR, "social_media_packages", "shorts", s.get("file", ""))
         dur_s, w_s, h_s = probe_short_file(fp)
@@ -1790,6 +1797,62 @@ def run_all_invariant_checks() -> int:
             fail("shorts_manager.rebalance_shorts_schedule missing cross-channel resolve_target_channel parent_video_id guard!")
         if "by_channel" not in up_sh_src2:
             fail("upload_pending_shorts_from_queue missing per-channel by_channel daily cap tracking!")
+
+        # Complete 3-channel isolation invariants (schedule, daily cap, tags/hashtags, localizations, pinned comments)
+        import subtitle_generator as sub_mod
+        import auto_comment_daemon as acd_mod
+        from youtube_seo_tag_engine import build_youtube_tags, build_youtube_hashtags
+
+        slot_src = inspect.getsource(shorts_manager.get_next_available_slot)
+        if "target_ch" not in slot_src or "channel_key" not in slot_src:
+            fail("shorts_manager.get_next_available_slot must isolate occupied slots per target_ch!")
+        if "occupied_by_ch" not in reb_src:
+            fail("shorts_manager.rebalance_shorts_schedule must use per-channel occupied_by_ch!")
+
+        lf_cap_src = inspect.getsource(vfw_mod._daily_longform_upload_cap_reached)
+        if "by_channel" not in lf_cap_src:
+            fail("_daily_longform_upload_cap_reached must isolate caps per channel via by_channel!")
+        import tempfile
+        orig_qdir = vfw_mod.QUEUE_DIR
+        with tempfile.TemporaryDirectory() as tmp_qdir:
+            try:
+                vfw_mod.QUEUE_DIR = tmp_qdir
+                for _ in range(7):
+                    vfw_mod._record_daily_longform_upload(channel_key="main")
+                if not vfw_mod._daily_longform_upload_cap_reached(max_per_utc_day=7, channel_key="main"):
+                    fail("_daily_longform_upload_cap_reached('main') did not trigger after recording main cap!")
+                if vfw_mod._daily_longform_upload_cap_reached(max_per_utc_day=7, channel_key="mobile"):
+                    fail("Main long-form daily cap leaked and blocked Mobile channel!")
+                if vfw_mod._daily_longform_upload_cap_reached(max_per_utc_day=7, channel_key="ambience"):
+                    fail("Main long-form daily cap leaked and blocked Ambience channel!")
+            finally:
+                vfw_mod.QUEUE_DIR = orig_qdir
+
+        mob_tags = build_youtube_tags("AFK Journey", is_short=False, channel_key="mobile")
+        mob_ht = build_youtube_hashtags("AFK Journey", is_short=False, channel_key="mobile")
+        amb_tags = build_youtube_tags("Grand Theft Auto VI", is_short=False, channel_key="ambience", is_ambiance=True)
+        amb_ht = build_youtube_hashtags("Grand Theft Auto VI", is_short=False, channel_key="ambience", is_ambiance=True)
+        if "The Silent Mobile Archive" not in mob_tags or "#TheSilentMobileArchive" not in mob_ht:
+            fail(f"Mobile tags/hashtags missing Mobile branding: tags={mob_tags}, ht={mob_ht}")
+        if any("the silent game archive" in t.lower() for t in mob_tags + amb_tags):
+            fail("Non-main build_youtube_tags leaked 'The Silent Game Archive'!")
+        if "The Silent Ambience Archive" not in amb_tags or "#GameAmbience" not in amb_ht or "#TheSilentGameArchive" in amb_ht:
+            fail(f"Ambience tags/hashtags missing Ambience branding: tags={amb_tags}, ht={amb_ht}")
+
+        mob_locs = sub_mod.build_multilang_localizations(
+            "AFK Journey - Stage 120", "Desc body", "AFK Journey", is_mobile=True, channel_key="mobile"
+        )
+        for lc in ("es", "pt-BR", "de", "fr", "ja", "ko"):
+            ld = mob_locs.get(lc, {}).get("description", "")
+            if "UCq_SQi47_e2wLNxPuiqfiXQ" not in ld or "thesilentgamearchive" in ld.lower() or "the silent game archive" in ld.lower():
+                fail(f"Localization {lc} for Mobile leaked Main branding or missed Mobile branding: {ld}")
+
+        mob_cmt = acd_mod.build_comment_text("AFK Journey - Part 10", "vid123", description="", channel_key="mobile")
+        if "UCq_SQi47_e2wLNxPuiqfiXQ" not in mob_cmt or "PLREi-Y5H9S48" not in mob_cmt or "thesilentgamearchive" in mob_cmt.lower() or "the silent game archive" in mob_cmt.lower():
+            fail(f"Auto comment for Mobile leaked Main branding: {mob_cmt}")
+        mob_short_cmt = acd_mod.build_comment_text("AFK Journey - Boss #Shorts", "vid124", description="", channel_key="mobile")
+        if "The Silent Mobile Archive" not in mob_short_cmt or "UCq_SQi47_e2wLNxPuiqfiXQ" not in mob_short_cmt or "thesilentgamearchive" in mob_short_cmt.lower():
+            fail(f"Auto Short comment for Mobile leaked Main branding: {mob_short_cmt}")
 
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Channel Router, Story-Aware Intelligent Cutter, Thumbnail Showdown & Peak-First Shorts")
 

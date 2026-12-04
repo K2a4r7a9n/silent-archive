@@ -10,12 +10,14 @@ def get_service():
     creds = Credentials.from_authorized_user_file(TOKEN_FILE)
     return googleapiclient.discovery.build("youtube", "v3", credentials=creds)
 
-def post_pinned_comment(service, video_id, game_title, part_num, playlist_id=None, chapters_text=""):
+def post_pinned_comment(service, video_id, game_title, part_num, playlist_id=None, chapters_text="", channel_key=None):
     print(f"[COMMENT MANAGER] Posting structured top-level comment for {game_title} Part {part_num} ({video_id})...")
-    
-    playlist_url = f"https://www.youtube.com/playlist?list={playlist_id}" if playlist_id else "https://www.youtube.com/@thesilentgamearchive/playlists"
-    channel_url = "https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1"
-    
+    from channel_router import resolve_target_channel, get_channel_branding_info
+    eff_ch = channel_key or resolve_target_channel(game_title=game_title).get("channel_key", "main")
+    ch_brand = get_channel_branding_info(eff_ch)
+    playlist_url = f"https://www.youtube.com/playlist?list={playlist_id}" if playlist_id else f"{ch_brand['channel_url']}/playlists"
+    channel_url = ch_brand["subscribe_url"]
+
     comment_body = (
         f"📍 Quick Navigation & Chapter Timestamps:\n"
         f"00:00 - Chapter Intro & Quest Start\n"
@@ -25,8 +27,8 @@ def post_pinned_comment(service, video_id, game_title, part_num, playlist_id=Non
         f"▶️ Next Episode: Part {part_num + 1}\n"
         f"📺 Full Playthrough Playlist:\n{playlist_url}\n\n"
         f"🍿 Complete Movie Compilation Available on Channel!\n\n"
-        f"🔔 Enjoying the quiet archive? Subscribe for daily 4K No Commentary playthroughs!\n"
-        f"https://www.youtube.com/@thesilentgamearchive"
+        f"🔔 Enjoying {ch_brand['name']}? Subscribe for daily high-fidelity No Commentary releases!\n"
+        f"{channel_url}"
     )
     
     body = {

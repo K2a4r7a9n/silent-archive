@@ -593,6 +593,8 @@ def build_youtube_tags(
     max_total_chars: int = 472,
     has_live_commentary: bool = False,
     category: str = "",
+    channel_key: str = None,
+    is_ambiance: bool = False,
 ) -> list:
     """
     Constructs a high-density, 4-tier YouTube tag list packed up to `max_total_chars` (default 472/500)
@@ -703,7 +705,21 @@ def build_youtube_tags(
 
     # ── 3. Format, Part Number & Channel Co-Watch Anchor ──
     comms_phrase = "Live Commentary" if has_live_commentary else "No Commentary"
-    candidates.append("The Silent Game Archive")
+    try:
+        from channel_router import resolve_target_channel, get_channel_branding_info
+        _eff_ch_t = channel_key or resolve_target_channel(
+            game_title=game_title,
+            is_ambiance=bool(is_ambiance or "ambien" in clean_sub.lower() or "ambian" in clean_sub.lower() or "soundscape" in clean_sub.lower()),
+            is_short=bool(is_short),
+        ).get("channel_key", "main")
+        _ch_brand_t = get_channel_branding_info(_eff_ch_t)
+        _ch_anchor_tag = _ch_brand_t.get("name") or "The Silent Game Archive"
+    except Exception:
+        _eff_ch_t = "main"
+        _ch_anchor_tag = "The Silent Game Archive"
+    candidates.append(_ch_anchor_tag)
+    if _eff_ch_t == "ambience":
+        candidates.extend([f"{primary_short} Ambience", "4K Game Ambience", "Gaming Ambience", "Study Ambience", "Sleep Ambience", "World Soundscape"])
     if is_short:
         for sn in short_names[:2]:
             candidates.append(f"{sn} Shorts")
@@ -786,6 +802,8 @@ def build_youtube_hashtags(
     is_afk: bool = None,
     res_label: str = "4K",
     has_live_commentary: bool = False,
+    channel_key: str = None,
+    is_ambiance: bool = False,
 ) -> str:
     """
     Generates 8-10 high-intent description hashtags.
@@ -806,11 +824,26 @@ def build_youtube_hashtags(
         if quest_ht.lower() not in [h.lower() for h in tags]:
             tags.insert(min(2, len(tags)), quest_ht)
 
+    try:
+        from channel_router import resolve_target_channel, get_channel_branding_info
+        _eff_ch_h = channel_key or resolve_target_channel(
+            game_title=game_title,
+            is_ambiance=bool(is_ambiance or "ambien" in (subtitle or "").lower() or "ambian" in (subtitle or "").lower() or "soundscape" in (subtitle or "").lower()),
+            is_short=bool(is_short),
+        ).get("channel_key", "main")
+        _ch_name_h = get_channel_branding_info(_eff_ch_h).get("name") or "The Silent Game Archive"
+        _ch_ht = "#" + re.sub(r"[^A-Za-z0-9]", "", _ch_name_h)
+    except Exception:
+        _eff_ch_h = "main"
+        _ch_ht = "#TheSilentGameArchive"
+
     comms_ht = "#LiveGameplay" if has_live_commentary else "#NoCommentary"
-    if is_short:
-        tail = ["#Shorts", "#YouTubeShorts", "#GamingShorts", comms_ht, "#120FPS" if is_afk else f"#{res_label}Gaming", "#TheSilentGameArchive"]
+    if _eff_ch_h == "ambience":
+        tail = ["#GameAmbience", "#StudyAmbience", "#SleepAmbience", comms_ht, f"#{res_label}Gaming", _ch_ht]
+    elif is_short:
+        tail = ["#Shorts", "#YouTubeShorts", "#GamingShorts", comms_ht, "#120FPS" if is_afk else f"#{res_label}Gaming", _ch_ht]
     else:
-        tail = [comms_ht, "#Playthrough", "#Gameplay", "#120FPS" if is_afk else f"#{res_label}Gaming", "#60FPS", "#TheSilentGameArchive"]
+        tail = [comms_ht, "#Playthrough", "#Gameplay", "#120FPS" if is_afk else f"#{res_label}Gaming", "#60FPS", _ch_ht]
 
     seen = set()
     final_ht = []
