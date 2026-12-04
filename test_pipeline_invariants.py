@@ -1854,6 +1854,20 @@ def run_all_invariant_checks() -> int:
         if "The Silent Mobile Archive" not in mob_short_cmt or "UCq_SQi47_e2wLNxPuiqfiXQ" not in mob_short_cmt or "thesilentgamearchive" in mob_short_cmt.lower():
             fail(f"Auto Short comment for Mobile leaked Main branding: {mob_short_cmt}")
 
+        import compilation_builder as cb_mod
+        prev_src = inspect.getsource(vfw_mod._find_previous_episode_video_id)
+        if "channel_key" not in prev_src or "target_channel_key" not in prev_src:
+            fail("_find_previous_episode_video_id must scope previous-episode lookup by target_channel_key!")
+        sh_gen_src = inspect.getsource(vfw_mod.ensure_episode_shorts_generated)
+        if "channel_key=_ep_ch_key" not in sh_gen_src or '"target_channel_key": _ep_ch_key' not in sh_gen_src:
+            fail("ensure_episode_shorts_generated must pass channel_key=_ep_ch_key and stamp target_channel_key!")
+        up_pkg_src = inspect.getsource(vfw_mod.process_staged_package)
+        if '"target_channel_key": target_ch_key' not in up_pkg_src or "channel_key=target_ch_key" not in up_pkg_src:
+            fail("process_staged_package must stamp target_channel_key in deferred_captions/scheduled_items and pass channel_key=target_ch_key to build_comment_text!")
+        cm_mob = cb_mod._resolve_comp_channel_meta("AFK Journey")
+        if cm_mob.get("channel_key") != "mobile" or cm_mob.get("playlist_id") != "PLREi-Y5H9S48":
+            fail(f"compilation_builder._resolve_comp_channel_meta('AFK Journey') wrong: {cm_mob}")
+
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Channel Router, Story-Aware Intelligent Cutter, Thumbnail Showdown & Peak-First Shorts")
 
     print("\n" + "=" * 68)

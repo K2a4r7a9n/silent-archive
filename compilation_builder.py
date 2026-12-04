@@ -54,6 +54,49 @@ def download_episode_from_youtube(video_id, output_path):
         print(f"Warning: yt-dlp download failed for video {video_id}: {res.stderr[-300:] if res.stderr else 'Unknown error'}", flush=True)
         return None
 
+def _resolve_comp_channel_meta(game_title: str, is_ambiance: bool = False) -> dict:
+    """Resolves target channel key, branding URLs, and channel-scoped playlist for compilations & gateway clips."""
+    ch_key = "main"
+    ch_id = "UCGZKYQYDbCg-xtUVYyShO-A"
+    ch_name = "The Silent Game Archive"
+    ch_url = "https://www.youtube.com/@thesilentgamearchive"
+    ch_sub_url = "https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1"
+    pl_id = ""
+    pl_url = f"{ch_url}/playlists"
+    try:
+        from channel_router import resolve_target_channel, get_channel_branding_info, get_channel_playlist_id
+        rt = resolve_target_channel(game_title=game_title, is_ambiance=is_ambiance, is_short=False)
+        ch_key = rt.get("channel_key", "main")
+        ch_id = rt.get("channel_id") or ch_id
+        br = get_channel_branding_info(ch_key)
+        ch_name = br.get("name") or ch_name
+        ch_url = br.get("channel_url") or ch_url
+        ch_sub_url = br.get("subscribe_url") or ch_sub_url
+        pl_url = f"{ch_url}/playlists"
+        if ch_key != "main":
+            pl_id = get_channel_playlist_id(ch_key, game_title=game_title) or ""
+            if pl_id:
+                pl_url = f"https://www.youtube.com/playlist?list={pl_id}"
+        else:
+            from auto_comment_daemon import get_playlist_for_game
+            import re as _re_pl
+            _, pl_url = get_playlist_for_game(game_title, channel_key="main")
+            m_pl = _re_pl.search(r"list=([A-Za-z0-9_-]+)", pl_url or "")
+            if m_pl:
+                pl_id = m_pl.group(1)
+    except Exception:
+        pass
+    return {
+        "channel_key": ch_key,
+        "channel_id": ch_id,
+        "name": ch_name,
+        "channel_url": ch_url,
+        "subscribe_url": ch_sub_url,
+        "playlist_id": pl_id,
+        "playlist_url": pl_url,
+    }
+
+
 def build_compilation(game_title, parts_list, output_dir):
     os.makedirs(output_dir, exist_ok=True)
     comp_filename = f"compilation_{game_title}_Full_Game.mp4".replace(" ", "_")
@@ -79,17 +122,21 @@ def build_compilation(game_title, parts_list, output_dir):
         if len(comp_title) > 100:
             comp_title = f"{game_title} - FULL GAME Playthrough | 4K No Commentary"
             
+        _cm_cached = _resolve_comp_channel_meta(game_title)
         comp_desc = (
             f"Full game playthrough of {game_title} in crisp 4K 60FPS Ultra Settings with No Commentary.\n"
             f"This complete movie compilation includes all chapters, main story quests, side missions, and full ending.\n\n"
             f"📍 Complete Movie Chapters & Timestamps:\n" + "\n".join(merged_chapters) + "\n\n"
-            f"🎮 Subscribe to The Silent Game Archive for daily high-quality 4K playthroughs!\n"
-            f"https://www.youtube.com/@thesilentgamearchive\n\n"
+            f"🎮 Subscribe to {_cm_cached['name']} for daily high-quality playthroughs!\n"
+            f"{_cm_cached['channel_url']}\n\n"
             f"#{game_title.replace(' ', '')} #FullGame #NoCommentary #Playthrough #CompleteGame #Gaming"
         )
         return {
             "game_title": game_title,
             "is_compilation": True,
+            "target_channel_key": _cm_cached["channel_key"],
+            "target_channel_id": _cm_cached["channel_id"],
+            "playlist_id": _cm_cached["playlist_id"],
             "title": comp_title,
             "description": comp_desc,
             "merged_chapters": merged_chapters,
@@ -138,20 +185,24 @@ def build_compilation(game_title, parts_list, output_dir):
     if len(comp_title) > 100:
         comp_title = f"{game_title} - FULL GAME Playthrough | 4K No Commentary"
         
+    _cm_comp = _resolve_comp_channel_meta(game_title)
     comp_desc = (
         f"Full game playthrough of {game_title} in crisp 4K 60FPS Ultra Settings with No Commentary.\n"
         f"This complete movie compilation includes all chapters, main story quests, side missions, and full ending.\n\n"
         f"📍 Complete Movie Chapters & Timestamps:\n" + "\n".join(merged_chapters) + "\n\n"
-        f"🎮 Subscribe to The Silent Game Archive for daily high-quality 4K playthroughs!\n"
-        f"https://www.youtube.com/@thesilentgamearchive\n\n"
+        f"🎮 Subscribe to {_cm_comp['name']} for daily high-quality playthroughs!\n"
+        f"{_cm_comp['channel_url']}\n\n"
         f"#{game_title.replace(' ', '')} #FullGame #NoCommentary #Playthrough #CompleteGame #Gaming"
     )
-    
+
     clean_slug = game_title.replace(" ", "_").replace(":", "").replace("'", "")
     thumb_rel = f"thumbnails/thumb_{clean_slug}_Full_Movie.jpg"
     meta = {
         "game_title": game_title,
         "is_compilation": True,
+        "target_channel_key": _cm_comp["channel_key"],
+        "target_channel_id": _cm_comp["channel_id"],
+        "playlist_id": _cm_comp["playlist_id"],
         "part_num": "Full_Movie",
         "dynamic_subtitle": f"Complete Game Movie (Parts 1-{len(parts_list)})",
         "title": comp_title,
@@ -444,6 +495,7 @@ def build_boss_action_supercut(game_title, parts_list, output_dir, vol_num=1, re
         sc_desc_lead = f"All Bosses, Arena Showdowns & Climax Encounters from {game_title} (Volume {vol_num}) in {fmt_tag}."
         sc_tags_line = f"#{game_title.replace(' ', '').replace(':', '')} #BossFights #NoCommentary #Playthrough"
 
+    _cm_sc = _resolve_comp_channel_meta(game_title)
     sc_title = re.sub(r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b", "Playthrough", sc_title)
     sc_desc = re.sub(
         r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b",
@@ -451,13 +503,16 @@ def build_boss_action_supercut(game_title, parts_list, output_dir, vol_num=1, re
         (
             f"{sc_desc_lead}\n\n"
             f"📍 Highlight & Encounter Timestamps:\n" + "\n".join(supercut_chapters) + "\n\n"
-            f"🔔 Subscribe to The Silent Game Archive: https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1\n\n"
+            f"🔔 Subscribe to {_cm_sc['name']}: {_cm_sc['subscribe_url']}\n\n"
             f"{sc_tags_line}"
         ),
     )
     sc_meta = {
         "game_title": game_title,
         "is_compilation": True,
+        "target_channel_key": _cm_sc["channel_key"],
+        "target_channel_id": _cm_sc["channel_id"],
+        "playlist_id": _cm_sc["playlist_id"],
         "is_boss_supercut": True,
         "volume_num": vol_num,
         "title": sc_title,
@@ -1003,25 +1058,20 @@ def build_standalone_gateway_episode(
     if len(gw_title) > 100:
         gw_title = f"{clean_moment} — {game_title}"[:100].rsplit(" ", 1)[0]
 
-    pl_id = ""
-    pl_url = "https://www.youtube.com/@thesilentgamearchive/playlists"
-    try:
-        from auto_comment_daemon import get_playlist_for_game
-        _, pl_url = get_playlist_for_game(game_title)
-        m_pl = _re.search(r"list=([A-Za-z0-9_-]+)", pl_url)
-        if m_pl:
-            pl_id = m_pl.group(1)
-    except Exception:
-        pass
+    _cm_gw = _resolve_comp_channel_meta(game_title)
+    pl_id = _cm_gw["playlist_id"]
+    pl_url = _cm_gw["playlist_url"]
 
     from youtube_uploader import is_core_pillar_game
     gw_desc = (
         f"{clean_moment} in {game_title} ({mode_lbl}, 1440p 60FPS).\n\n"
         f"📂 Full {game_title} Playthrough Playlist: {pl_url}\n"
-        f"🎮 Subscribe to The Silent Game Archive: https://www.youtube.com/@thesilentgamearchive\n"
+        f"🎮 Subscribe to {_cm_gw['name']}: {_cm_gw['channel_url']}\n"
     )
     pkg = {
         "game_title": game_title,
+        "target_channel_key": _cm_gw["channel_key"],
+        "target_channel_id": _cm_gw["channel_id"],
         "part_num": 0,
         "is_gateway_cut": True,
         "dynamic_subtitle": clean_moment,

@@ -2615,8 +2615,8 @@ def get_afk_creation_date_info(video_path):
         return "SEP 28", datetime.now().strftime('%b %d').upper(), datetime.now()
 
 
-def _find_previous_episode_video_id(game_title: str, part_num: int):
-    """Locates the uploaded YouTube video_id for (game_title, part_num - 1) across queue/processed packages."""
+def _find_previous_episode_video_id(game_title: str, part_num: int, channel_key: str = "main"):
+    """Locates the uploaded YouTube video_id for (game_title, part_num - 1) on the same channel across queue/processed packages."""
     try:
         target_part = int(float(part_num or 1)) - 1
     except Exception:
@@ -2626,6 +2626,7 @@ def _find_previous_episode_video_id(game_title: str, part_num: int):
 
     import glob as _glob
     g_norm = re.sub(r"[^a-z0-9]", "", str(game_title or "").lower())
+    eff_ch = (channel_key or "main").strip().lower()
     pkg_files = (
         [os.path.join(QUEUE_DIR, f) for f in os.listdir(QUEUE_DIR) if f.startswith("package_") and f.endswith(".json")]
         + _glob.glob(os.path.join(QUEUE_DIR, "processed", "**", "package_*.json"), recursive=True)
@@ -2635,6 +2636,9 @@ def _find_previous_episode_video_id(game_title: str, part_num: int):
             with open(pf_path, "r") as pf:
                 pd = json.load(pf)
             if not isinstance(pd, dict) or pd.get("is_ambiance") or pd.get("is_compilation"):
+                continue
+            pd_ch = (pd.get("target_channel_key") or "main").strip().lower()
+            if pd_ch != eff_ch:
                 continue
             vid = pd.get("youtube_video_id") or pd.get("video_id")
             if not vid:
@@ -4571,7 +4575,7 @@ def _process_video_file_impl(video_path):
     )
 
     date_note = f" ({date_title})" if (is_afk and date_title) else ""
-    prev_ep_vid = None if (is_ambiance or int(part_num or 1) < 2) else _find_previous_episode_video_id(game_title, int(part_num))
+    prev_ep_vid = None if (is_ambiance or int(part_num or 1) < 2) else _find_previous_episode_video_id(game_title, int(part_num), channel_key=ch_key_pl)
     binge_hook_block = ""
     if not is_ambiance:
         bh_lines = []
@@ -5331,7 +5335,9 @@ def process_staged_package(pkg_path):
                         return False
                     earlier_iso = edata.get("scheduled_iso") or edata.get("scheduled_time")
                     if earlier_iso and pub_iso and pub_iso <= earlier_iso:
-                        pub_date, pub_iso = get_channel_standard_schedule_slot(game_title, is_compilation=False, part_num=cur_p_int)
+                        pub_date, pub_iso = get_channel_standard_schedule_slot(
+                            game_title, is_compilation=False, part_num=cur_p_int, is_ambiance=is_ambiance_pkg
+                        )
                         pkg["scheduled_time"] = pub_iso
                         pkg["scheduled_iso"] = pub_iso
                         pkg["scheduled_date"] = pub_date
@@ -5631,7 +5637,12 @@ def process_staged_package(pkg_path):
                 except Exception:
                     def_caps = []
             if not any(c.get("video_id") == video_id for c in def_caps):
-                def_caps.append({"video_id": video_id, "vtt_path": vtt_path, "title": full_title})
+                def_caps.append({
+                    "video_id": video_id,
+                    "vtt_path": vtt_path,
+                    "title": full_title,
+                    "target_channel_key": target_ch_key,
+                })
                 with open(def_cap_file, "w") as dcf:
                     json.dump(def_caps, dcf, indent=2)
             logger.info(f"💡 Deferred .vtt caption for {video_id} to stranded-quota pool (preserving 400 units for video backlog).")
@@ -5658,7 +5669,7 @@ def process_staged_package(pkg_path):
     if pkg.get("privacy_status") == "public" and not pub_iso:
         try:
             from auto_comment_daemon import build_comment_text
-            comment_body = build_comment_text(full_title, video_id, description=description)
+            comment_body = build_comment_text(full_title, video_id, description=description, channel_key=target_ch_key)
             yt.commentThreads().insert(
                 part="snippet",
                 body={
@@ -5696,7 +5707,7 @@ def process_staged_package(pkg_path):
         upsert_endscreen_blueprint(bp, blueprint_file=BLUEPRINT_FILE)
         is_ambiance_ep = bool(pkg.get("is_ambiance") or "ambience" in full_title.lower() or "ambiance" in full_title.lower())
         if int(part_num or 1) >= 2 and not is_ambiance_ep:
-            prev_vid_for_bp = _find_previous_episode_video_id(game_title, int(part_num))
+            prev_vid_for_bp = _find_previous_episode_video_id(game_title, int(part_num), channel_key=target_ch_key)
             if prev_vid_for_bp and video_id:
                 update_blueprint_next_video(prev_vid_for_bp, video_id, blueprint_file=BLUEPRINT_FILE)
         logger.info(f"✅ Generated End Screen Binge Loop blueprint for {video_id}")
@@ -5711,6 +5722,8 @@ def process_staged_package(pkg_path):
             state.setdefault("scheduled_items", []).append({
                 "game_title": game_title,
                 "is_mobile": is_afk,
+                "target_channel_key": target_ch_key,
+                "is_ambiance": bool(pkg.get("is_ambiance")),
                 "publish_date": pub_date,
                 "publish_iso": pub_iso,
                 "video_id": video_id,
@@ -5886,6 +5899,8 @@ def ensure_episode_shorts_generated(pkg: dict, pkg_path: str = None, uploaded_vi
             is_afk=is_afk,
             res_label=res_short_lbl,
             has_live_commentary=bool(pkg.get("has_live_commentary")),
+            channel_key=_ep_ch_key,
+            is_ambiance=bool(pkg.get("is_ambiance")),
         )
         start_s = int(float(short_moment.get("start_sec", 0) or 0))
         short_tags = sanitize_youtube_tags(build_youtube_tags(
@@ -5898,8 +5913,10 @@ def ensure_episode_shorts_generated(pkg: dict, pkg_path: str = None, uploaded_vi
             res_label=res_short_lbl,
             has_live_commentary=bool(pkg.get("has_live_commentary")),
             category=short_moment.get("category", "world_event"),
+            channel_key=_ep_ch_key,
+            is_ambiance=bool(pkg.get("is_ambiance")),
         ))
-        pl_url = f"https://www.youtube.com/playlist?list={target_playlist_id}" if target_playlist_id else get_playlist_url(game_title)
+        pl_url = f"https://www.youtube.com/playlist?list={target_playlist_id}" if target_playlist_id else get_playlist_url(game_title, channel_key=_ep_ch_key)
         copy_res = build_varied_short_copy(
             game_title=game_title,
             moment_label=m_title,
@@ -5924,6 +5941,8 @@ def ensure_episode_shorts_generated(pkg: dict, pkg_path: str = None, uploaded_vi
             "file": os.path.basename(short_moment["output_file"]),
             "game": game_title,
             "part": part_num,
+            "target_channel_key": _ep_ch_key,
+            "is_ambiance": bool(pkg.get("is_ambiance")),
             "parent_video_id": video_id,
             "parent_timestamp_sec": start_s,
             "moment_title": m_title,
@@ -7484,30 +7503,48 @@ def run_watcher_loop():
                     _cap_ledger = None
                     def_caps = None
                     try:
-                        _cap_ledger = QuotaLedger()
-                        stranded_tok, _ = _cap_ledger.select_token("stranded_caption")
-                        if stranded_tok or ready_staged_count == 0:
-                            tok_use = stranded_tok or _cap_ledger.select_token("upload_caption")[0]
-                            if tok_use:
-                                with open(def_cap_file) as dcf:
-                                    def_caps = json.load(dcf)
+                        with open(def_cap_file) as dcf:
+                            def_caps = json.load(dcf)
+                        if not def_caps:
+                            os.remove(def_cap_file)
+                        else:
+                            cap_item = def_caps[0]
+                            cap_ch = str((cap_item or {}).get("target_channel_key") or "main").strip().lower()
+                            _cap_ledger = QuotaLedger()
+                            yt_cap = None
+                            if cap_ch != "main":
+                                from channel_router import load_channels_config, is_channel_ready_for_upload
+                                cap_ready, _cap_rsn = is_channel_ready_for_upload(cap_ch)
+                                if cap_ready:
+                                    ch_cfg = load_channels_config().get("channels", {}).get(cap_ch, {})
+                                    cap_cid = str(ch_cfg.get("channel_id") or "").strip()
+                                    cap_tok_rel = str(ch_cfg.get("token_file") or ((ch_cfg.get("tokens") or [""])[0])).strip()
+                                    cap_tok_path = cap_tok_rel if os.path.isabs(cap_tok_rel) else os.path.join(BASE_DIR, cap_tok_rel)
+                                    if cap_tok_rel and os.path.exists(cap_tok_path):
+                                        tok_use = os.path.basename(cap_tok_path)
+                                        yt_cap = get_authenticated_service(preferred_token=cap_tok_path, expected_channel_id=cap_cid)
+                            else:
+                                stranded_tok, _ = _cap_ledger.select_token("stranded_caption")
+                                if stranded_tok or ready_staged_count == 0:
+                                    tok_use = stranded_tok or _cap_ledger.select_token("upload_caption")[0]
+                                    if tok_use:
+                                        yt_cap = get_authenticated_service(preferred_token=os.path.join(BASE_DIR, tok_use))
+
+                            if yt_cap is not None and tok_use:
+                                if os.path.exists(cap_item.get("vtt_path", "")):
+                                    yt_cap.captions().insert(
+                                        part="snippet",
+                                        body={"snippet": {"videoId": cap_item["video_id"], "language": "en", "name": "English", "isDraft": False}},
+                                        media_body=MediaFileUpload(cap_item["vtt_path"], mimetype="text/vtt")
+                                    ).execute()
+                                    _cap_ledger.record_usage(tok_use, "upload_caption")
+                                    logger.info(f"✅ Flushed deferred .vtt caption for {cap_item['video_id']} ({cap_ch}) via '{tok_use}'!")
+                                def_caps.pop(0)
                                 if def_caps:
-                                    cap_item = def_caps[0]
-                                    yt_cap = get_authenticated_service(preferred_token=os.path.join(BASE_DIR, tok_use))
-                                    if os.path.exists(cap_item.get("vtt_path", "")):
-                                        yt_cap.captions().insert(
-                                            part="snippet",
-                                            body={"snippet": {"videoId": cap_item["video_id"], "language": "en", "name": "English", "isDraft": False}},
-                                            media_body=MediaFileUpload(cap_item["vtt_path"], mimetype="text/vtt")
-                                        ).execute()
-                                        _cap_ledger.record_usage(tok_use, "upload_caption")
-                                        logger.info(f"✅ Flushed deferred .vtt caption for {cap_item['video_id']} via '{tok_use}' stranded quota!")
-                                    def_caps.pop(0)
-                                    if def_caps:
-                                        with open(def_cap_file, "w") as dcf:
-                                            json.dump(def_caps, dcf, indent=2)
-                                    else:
-                                        os.remove(def_cap_file)
+                                    with open(def_cap_file, "w") as dcf:
+                                        json.dump(def_caps, dcf, indent=2)
+                                else:
+                                    os.remove(def_cap_file)
                     except Exception as dc_err:
                         dc_s = str(dc_err)
                         if "quotaExceeded" in dc_s and _cap_ledger is not None and tok_use:
