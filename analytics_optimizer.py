@@ -74,12 +74,27 @@ def get_retention_autopsy_curves(yt_a, video_ids: list, start_date: str, end_dat
     return curves
 
 
-def get_analytics_v2_telemetry(retention_sample_ids: list = None):
+def get_analytics_v2_telemetry(retention_sample_ids: list = None, channel_key: str = "main"):
     """
     Queries YouTube Analytics API v2 for channel-wide and per-video Watch Time,
     Average View Duration (AVD), Retention (Average View Percentage), and Traffic Sources.
+    Supports all 3 channels (`main`, `mobile`, `ambience`) via `channel_router`.
     """
-    for tf in TOKEN_FILES:
+    try:
+        from channel_router import load_channels_config
+        ch_cfg = (load_channels_config().get("channels") or {}).get(channel_key) or {}
+        target_cid = str(ch_cfg.get("channel_id") or OFFICIAL_CHANNEL_ID).strip()
+        tok_candidates = [
+            t if os.path.isabs(t) else os.path.join(BASE_DIR, t)
+            for t in (ch_cfg.get("tokens") or [])
+        ] or list(TOKEN_FILES)
+    except Exception:
+        target_cid = OFFICIAL_CHANNEL_ID
+        tok_candidates = list(TOKEN_FILES)
+
+    api_status = "unknown"
+    last_err = ""
+    for tf in tok_candidates:
         if not os.path.exists(tf):
             continue
         try:
@@ -90,13 +105,16 @@ def get_analytics_v2_telemetry(retention_sample_ids: list = None):
             start_date = "2026-09-01"
 
             ch_res = yt_a.reports().query(
-                ids=f"channel=={OFFICIAL_CHANNEL_ID}",
+                ids=f"channel=={target_cid}",
                 startDate=start_date,
                 endDate=end_date,
                 metrics="views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained,subscribersLost,likes,comments,shares",
             ).execute()
             ch_row = (ch_res.get("rows") or [[0, 0, 0, 0, 0, 0, 0, 0, 0]])[0]
             channel_totals = {
+                "api_status": "ok",
+                "channel_key": channel_key,
+                "channel_id": target_cid,
                 "views": ch_row[0],
                 "estimated_minutes_watched": ch_row[1],
                 "estimated_hours_watched": round(ch_row[1] / 60.0, 1),
@@ -110,7 +128,7 @@ def get_analytics_v2_telemetry(retention_sample_ids: list = None):
             }
 
             vid_res = yt_a.reports().query(
-                ids=f"channel=={OFFICIAL_CHANNEL_ID}",
+                ids=f"channel=={target_cid}",
                 startDate=start_date,
                 endDate=end_date,
                 metrics="views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained,likes",
@@ -129,7 +147,7 @@ def get_analytics_v2_telemetry(retention_sample_ids: list = None):
                 }
 
             ts_res = yt_a.reports().query(
-                ids=f"channel=={OFFICIAL_CHANNEL_ID}",
+                ids=f"channel=={target_cid}",
                 startDate=start_date,
                 endDate=end_date,
                 metrics="views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage",
@@ -148,6 +166,7 @@ def get_analytics_v2_telemetry(retention_sample_ids: list = None):
 
             ret_curves = get_retention_autopsy_curves(yt_a, retention_sample_ids or [], start_date, end_date, max_videos=6)
             return {
+                "api_status": "ok",
                 "channel_totals": channel_totals,
                 "per_video": per_video,
                 "traffic_sources": traffic_sources,
@@ -157,8 +176,18 @@ def get_analytics_v2_telemetry(retention_sample_ids: list = None):
                 "end_date": end_date,
             }
         except Exception as e:
-            print(f"[ANALYTICS v2] Notice ({os.path.basename(tf)}): {e}")
-    return {"channel_totals": {}, "per_video": {}, "traffic_sources": [], "retention_curves": {}}
+            last_err = str(e)
+            if "accessNotConfigured" in last_err or "has not been used in project" in last_err:
+                api_status = "disabled_in_gcp"
+            print(f"[ANALYTICS v2] Notice ({channel_key} / {os.path.basename(tf)}): {e}")
+    return {
+        "api_status": api_status,
+        "error": last_err[:220],
+        "channel_totals": {"api_status": api_status, "channel_key": channel_key, "channel_id": target_cid},
+        "per_video": {},
+        "traffic_sources": [],
+        "retention_curves": {},
+    }
 
 def extract_canonical_series_name(title: str) -> str:
     """
@@ -455,16 +484,44 @@ def _get_default_service():
     return services[0][1] if services else None
 
 
-def rotate_featured_channel_trailer(service=None, sorted_by_velocity=None):
+def _get_service_for_channel(channel_key: str = "main"):
+    """Returns `(service, channel_id, channel_name)` verified for the requested channel key."""
+    try:
+        from channel_router import load_channels_config, is_channel_ready_for_upload
+        from youtube_uploader import get_authenticated_service, verify_target_channel
+        ch_cfg = (load_channels_config().get("channels") or {}).get(channel_key) or {}
+        cid = str(ch_cfg.get("channel_id") or OFFICIAL_CHANNEL_ID).strip()
+        cname = str(ch_cfg.get("name") or "The Silent Game Archive").strip()
+        if channel_key == "main":
+            svc = _get_default_service()
+            return svc, cid, cname
+        ready, _ = is_channel_ready_for_upload(channel_key)
+        if not ready:
+            return None, cid, cname
+        tok_rel = str(ch_cfg.get("token_file") or ((ch_cfg.get("tokens") or [""])[0])).strip()
+        tok_path = tok_rel if os.path.isabs(tok_rel) else os.path.join(BASE_DIR, tok_rel)
+        if not os.path.exists(tok_path):
+            return None, cid, cname
+        svc = get_authenticated_service(tok_path)
+        verify_target_channel(svc, expected_channel_id=cid, expected_label=cname)
+        return svc, cid, cname
+    except Exception:
+        return (_get_default_service() if channel_key == "main" else None), OFFICIAL_CHANNEL_ID, "The Silent Game Archive"
+
+
+def rotate_featured_channel_trailer(service=None, sorted_by_velocity=None, channel_key: str = "main"):
     """
-    Automatically sets the channel's Featured Trailer for New Visitors (`unsubscribedTrailer`)
-    to the #1 highest-velocity video and ensures channel-level SEO keywords are optimized.
+    Automatically sets a channel's Featured Trailer for New Visitors (`unsubscribedTrailer`)
+    to its #1 highest-velocity video across any of the 3 channels (`main`, `mobile`, `ambience`).
     """
-    if service is None:
-        service = _get_default_service()
-    if service is None:
+    svc, target_cid, target_cname = (
+        (service, OFFICIAL_CHANNEL_ID, "The Silent Game Archive")
+        if service is not None
+        else _get_service_for_channel(channel_key)
+    )
+    if svc is None:
         return
-    if not sorted_by_velocity:
+    if not sorted_by_velocity and channel_key == "main":
         report_file = os.path.join(BASE_DIR, "analytics_performance_report.json")
         if os.path.exists(report_file):
             try:
@@ -475,18 +532,17 @@ def rotate_featured_channel_trailer(service=None, sorted_by_velocity=None):
                 sorted_by_velocity = []
     if not sorted_by_velocity:
         return
-    # Prefer highest-velocity public Grand Theft Auto VI long-form episode (>=2 views/day), else overall #1 long-form leader
     long_form_leaders = [v for v in sorted_by_velocity if not v.get("is_short")]
     gta_leaders = [
         v for v in long_form_leaders
         if any(k in str(v.get("title") or "").lower() for k in ("grand theft auto vi", "gta vi", "gta 6"))
         and float(v.get("views_per_day") or 0.0) >= 2.0
-    ]
+    ] if channel_key == "main" else []
     leader = gta_leaders[0] if gta_leaders else (long_form_leaders[0] if long_form_leaders else sorted_by_velocity[0])
     target_vid_id = leader["video_id"]
 
     try:
-        ch_res = service.channels().list(id=OFFICIAL_CHANNEL_ID, part="brandingSettings").execute()
+        ch_res = svc.channels().list(id=target_cid, part="brandingSettings").execute()
         items = ch_res.get("items", [])
         if not items:
             return
@@ -495,43 +551,42 @@ def rotate_featured_channel_trailer(service=None, sorted_by_velocity=None):
         cur_trailer = ch_cfg.get("unsubscribedTrailer", "")
         cur_keywords = ch_cfg.get("keywords", "")
 
-        clean_keywords = (
-            '"The Silent Game Archive" "No Commentary" "4K 60FPS Gameplay" '
-            '"Full Game Playthrough" "Grand Theft Auto VI" "GTA VI" "GTA 6" '
-            '"Call of Duty Modern Warfare 4" "DMZ" "AFK Journey" "The Witcher 3" '
-            '"Cyberpunk 2077" "Marvel Rivals" "Crimson Desert" "120FPS Mobile Gameplay"'
-        )
-        if cur_trailer != target_vid_id or "walkthrough" in cur_keywords.lower() or "grand theft auto vi" not in cur_keywords.lower() or not cur_keywords:
+        if channel_key == "mobile":
+            clean_keywords = (
+                '"The Silent Mobile Archive" "No Commentary" "Native Mobile 120FPS" '
+                '"AFK Journey" "Dream Realm" "Dura Trials" "PlinkIdle" "Clicky Islands" "Shred Dead"'
+            )
+        elif channel_key == "ambience":
+            clean_keywords = (
+                '"The Silent Ambience Archive" "4K 60FPS Ambience" "Game Ambience" '
+                '"Study Ambience" "Sleep Ambience" "World Soundscape" "No Commentary"'
+            )
+        else:
+            clean_keywords = (
+                '"The Silent Game Archive" "No Commentary" "4K 60FPS Gameplay" '
+                '"Full Game Playthrough" "Grand Theft Auto VI" "GTA VI" "GTA 6" '
+                '"Call of Duty Modern Warfare 4" "DMZ" "The Witcher 3" '
+                '"Cyberpunk 2077" "Marvel Rivals" "Crimson Desert" "It Takes Two"'
+            )
+        if cur_trailer != target_vid_id or "walkthrough" in cur_keywords.lower() or not cur_keywords:
             ch_cfg["unsubscribedTrailer"] = target_vid_id
             ch_cfg["keywords"] = clean_keywords
             if "description" in ch_cfg:
                 ch_cfg["description"] = re.sub(r"(?i)\bwalk[- ]?through\b", "Playthrough", ch_cfg["description"])
-            service.channels().update(
+            svc.channels().update(
                 part="brandingSettings",
-                body={
-                    "id": OFFICIAL_CHANNEL_ID,
-                    "brandingSettings": branding
-                }
+                body={"id": target_cid, "brandingSettings": branding}
             ).execute()
-            try:
-                from quota_ledger import QuotaLedger
-                ql = QuotaLedger()
-                t_name, _ = ql.select_token("update")
-                if t_name:
-                    ql.record_usage(t_name, "update")
-            except Exception:
-                pass
-            print(f"🏆 [HOMEPAGE ROTATOR] Set Channel Featured Trailer to breakout leader: '{leader['title']}' ({target_vid_id} — {leader['views_per_day']} views/day)")
+            print(f"🏆 [HOMEPAGE ROTATOR] [{channel_key}] Set Featured Trailer to '{leader['title']}' ({target_vid_id})")
         else:
-            print(f"🏆 [HOMEPAGE ROTATOR] Channel Featured Trailer already locked on leader: '{leader['title']}' ({target_vid_id})")
+            print(f"🏆 [HOMEPAGE ROTATOR] [{channel_key}] Featured Trailer already locked on '{leader['title']}' ({target_vid_id})")
     except Exception as e:
-        print(f"[HOMEPAGE ROTATOR NOTE] {e}")
+        print(f"[HOMEPAGE ROTATOR NOTE] [{channel_key}] {e}")
 
 
 FLAGSHIP_HOMEPAGE_PLAYLISTS = [
     "PLS0Rl7paVxB0",                      # Grand Theft Auto VI
     "PLCroiscNGaGQ",                      # Call of Duty: MW4 (DMZ & MP)
-    "PLfbXkLd7HSzY",                      # AFK Journey
     "PLDqNA5KeNnsU",                      # The Witcher 3
     "PLI_33jKpBThs8wCPEtIxqfnk8L6efTstn", # Cyberpunk 2077
     "PLI_33jKpBThvcMn3ynFudEy7HWFTH1sci", # Spider-Man 2
@@ -541,112 +596,180 @@ FLAGSHIP_HOMEPAGE_PLAYLISTS = [
 ]
 
 
-def sync_homepage_channel_sections(service=None, dry_run: bool = False) -> dict:
+def _load_channel_playlists_for_homepage(channel_key: str) -> list:
+    if channel_key == "main":
+        return list(FLAGSHIP_HOMEPAGE_PLAYLISTS)
+    try:
+        from channel_router import DEFAULT_CHANNEL_PLAYLISTS_PATH
+        if os.path.exists(DEFAULT_CHANNEL_PLAYLISTS_PATH):
+            data = json.load(open(DEFAULT_CHANNEL_PLAYLISTS_PATH))
+            ch_map = data.get(channel_key) or {}
+            return [str(v) for v in ch_map.values() if str(v).strip().startswith("PL")]
+    except Exception:
+        pass
+    return []
+
+
+def sync_homepage_channel_sections(service=None, dry_run: bool = False, channel_key: str = "main") -> dict:
     """
-    Ensures the channel homepage prioritizes flagship playthrough playlists (GTA VI,
-    CoD MW4 DMZ, AFK Journey) in the Featured multi-playlist shelf and dedicated single-playlist
-    shelves while respecting YouTube's hard cap of 10 homepage sections.
+    Configures a channel's YouTube homepage shelves:
+    - Featured playlists shelf + dedicated flagship singleplaylist shelves
+    - Cross-channel Featured Channels shelf ("The Silent Archive Network") linking sister channels
+    within YouTube's hard cap of 10 homepage sections.
     """
-    if service is None:
-        service = _get_default_service()
-    if service is None:
-        return {"status": "no_service", "updated_multi": False, "inserted_single": [], "total_sections": 0}
+    svc, target_cid, _ = (
+        (service, OFFICIAL_CHANNEL_ID, "The Silent Game Archive")
+        if service is not None
+        else _get_service_for_channel(channel_key)
+    )
+    if svc is None:
+        return {"status": "no_service", "channel_key": channel_key, "updated_multi": False, "inserted_single": [], "total_sections": 0}
 
     try:
-        cs_res = service.channelSections().list(
-            part="snippet,contentDetails",
-            channelId=OFFICIAL_CHANNEL_ID,
-        ).execute()
-        try:
-            from quota_ledger import QuotaLedger
-            ql = QuotaLedger()
-            t_name, _ = ql.select_token("list")
-            if t_name:
-                ql.record_usage(t_name, "list")
-        except Exception:
-            pass
+        from channel_router import load_channels_config
+        cfg_channels = load_channels_config().get("channels") or {}
+        sister_cids = [
+            str(ent.get("channel_id")).strip()
+            for ck, ent in cfg_channels.items()
+            if ck != channel_key and ent.get("channel_id")
+        ]
+    except Exception:
+        sister_cids = []
 
+    target_pls = _load_channel_playlists_for_homepage(channel_key)
+    try:
+        cs_res = svc.channelSections().list(
+            part="snippet,contentDetails",
+            channelId=target_cid,
+        ).execute()
         items = cs_res.get("items", []) or []
         updated_multi = False
         inserted_single = []
+        network_shelf_status = "unchanged"
+        total_sections = len(items)
 
-        # 1. Update multipleplaylists shelf if needed
+        # 1. Multi-playlist shelf
         multi_sec = next((it for it in items if (it.get("snippet") or {}).get("type") == "multipleplaylists"), None)
-        if multi_sec:
-            cur_pls = list((multi_sec.get("contentDetails") or {}).get("playlists") or [])
-            needs_multi_update = (
-                cur_pls[:3] != FLAGSHIP_HOMEPAGE_PLAYLISTS[:3]
-                or "PLS0Rl7paVxB0" not in cur_pls
-                or "PLCroiscNGaGQ" not in cur_pls
-            )
-            if needs_multi_update:
+        if target_pls:
+            shelf_titles = {
+                "main": "Featured 4K 60FPS Playthrough Archives",
+                "mobile": "Featured Native 120FPS Mobile Series",
+                "ambience": "Featured 4K 60FPS World Soundscapes",
+            }
+            if multi_sec:
+                cur_pls = list((multi_sec.get("contentDetails") or {}).get("playlists") or [])
+                if cur_pls[:3] != target_pls[:3]:
+                    if not dry_run:
+                        snip = dict(multi_sec.get("snippet") or {})
+                        body = {
+                            "id": multi_sec["id"],
+                            "snippet": {
+                                "type": "multipleplaylists",
+                                "title": snip.get("title") or shelf_titles.get(channel_key, "Featured Playlists"),
+                                "position": snip.get("position", 1),
+                            },
+                            "contentDetails": {"playlists": target_pls[:10]},
+                        }
+                        svc.channelSections().update(part="snippet,contentDetails", body=body).execute()
+                    updated_multi = True
+            elif len(target_pls) >= 2 and total_sections < 10:
                 if not dry_run:
-                    snip = dict(multi_sec.get("snippet") or {})
-                    body = {
-                        "id": multi_sec["id"],
-                        "snippet": {
-                            "type": "multipleplaylists",
-                            "title": snip.get("title") or "Featured 4K 60FPS & 120FPS Playthrough Archives",
-                            "position": snip.get("position", 1),
+                    svc.channelSections().insert(
+                        part="snippet,contentDetails",
+                        body={
+                            "snippet": {
+                                "type": "multipleplaylists",
+                                "title": shelf_titles.get(channel_key, "Featured Playlists"),
+                            },
+                            "contentDetails": {"playlists": target_pls[:10]},
                         },
-                        "contentDetails": {
-                            "playlists": FLAGSHIP_HOMEPAGE_PLAYLISTS[:10],
-                        },
-                    }
-                    service.channelSections().update(part="snippet,contentDetails", body=body).execute()
-                    try:
-                        from quota_ledger import QuotaLedger
-                        ql = QuotaLedger()
-                        t_name, _ = ql.select_token("update")
-                        if t_name:
-                            ql.record_usage(t_name, "update")
-                    except Exception:
-                        pass
+                    ).execute()
                 updated_multi = True
-                print(f"📺 [HOMEPAGE SHELVES] Updated Featured multi-playlist shelf with GTA VI & CoD MW4 lead!")
+                total_sections += 1
 
-        # 2. Ensure dedicated singleplaylist shelves for GTA VI, CoD MW4, AFK Journey (respecting 10-section cap)
+        # 2. Dedicated singleplaylist shelves
         existing_single_pls = {
             pl
             for it in items
             if (it.get("snippet") or {}).get("type") == "singleplaylist"
             for pl in ((it.get("contentDetails") or {}).get("playlists") or [])
         }
-        total_sections = len(items)
-        for target_pid in FLAGSHIP_HOMEPAGE_PLAYLISTS[:3]:
+        for target_pid in target_pls[:3]:
             if target_pid in existing_single_pls:
                 continue
-            if total_sections >= 10:
+            if total_sections >= 9:  # leave room for network shelf
                 break
             if not dry_run:
-                service.channelSections().insert(
+                svc.channelSections().insert(
                     part="snippet,contentDetails",
                     body={
                         "snippet": {"type": "singleplaylist"},
                         "contentDetails": {"playlists": [target_pid]},
                     },
                 ).execute()
-                try:
-                    from quota_ledger import QuotaLedger
-                    ql = QuotaLedger()
-                    t_name, _ = ql.select_token("update")
-                    if t_name:
-                        ql.record_usage(t_name, "update")
-                except Exception:
-                    pass
             inserted_single.append(target_pid)
             total_sections += 1
-            print(f"📺 [HOMEPAGE SHELVES] Added dedicated single-playlist shelf for {target_pid}!")
+
+        # 3. Sister-channel Featured Channels shelf ("The Silent Archive Network")
+        if sister_cids:
+            net_sec = next((it for it in items if (it.get("snippet") or {}).get("type") == "multiplechannels"), None)
+            if net_sec:
+                cur_chs = list((net_sec.get("contentDetails") or {}).get("channels") or [])
+                if set(cur_chs) != set(sister_cids):
+                    if not dry_run:
+                        try:
+                            svc.channelSections().update(
+                                part="snippet,contentDetails",
+                                body={
+                                    "id": net_sec["id"],
+                                    "snippet": {
+                                        "type": "multiplechannels",
+                                        "title": "The Silent Archive Network",
+                                        "position": (net_sec.get("snippet") or {}).get("position", total_sections),
+                                    },
+                                    "contentDetails": {"channels": sister_cids},
+                                },
+                            ).execute()
+                            network_shelf_status = "updated"
+                        except Exception as mc_err:
+                            network_shelf_status = f"api_note:{str(mc_err)[:80]}"
+            elif total_sections < 10:
+                if not dry_run:
+                    try:
+                        svc.channelSections().insert(
+                            part="snippet,contentDetails",
+                            body={
+                                "snippet": {
+                                    "type": "multiplechannels",
+                                    "title": "The Silent Archive Network",
+                                },
+                                "contentDetails": {"channels": sister_cids},
+                            },
+                        ).execute()
+                        network_shelf_status = "inserted"
+                        total_sections += 1
+                    except Exception as mc_err:
+                        network_shelf_status = f"api_note:{str(mc_err)[:80]}"
 
         return {
             "status": "dry_run" if dry_run else "ok",
+            "channel_key": channel_key,
             "updated_multi": updated_multi,
             "inserted_single": inserted_single,
+            "network_shelf": network_shelf_status,
             "total_sections": total_sections,
         }
     except Exception as e:
-        print(f"[HOMEPAGE SHELVES NOTE] {e}")
-        return {"status": "error", "error": str(e)[:180], "updated_multi": False, "inserted_single": [], "total_sections": 0}
+        print(f"[HOMEPAGE SHELVES NOTE] [{channel_key}] {e}")
+        return {"status": "error", "channel_key": channel_key, "error": str(e)[:180], "updated_multi": False, "inserted_single": [], "total_sections": 0}
+
+
+def sync_all_channels_homepage_sections(dry_run: bool = False) -> dict:
+    """Synchronizes homepage playlists and 'The Silent Archive Network' shelves across all 3 channels."""
+    out = {}
+    for ck in ("main", "mobile", "ambience"):
+        out[ck] = sync_homepage_channel_sections(dry_run=dry_run, channel_key=ck)
+    return out
 
 
 def retroactive_multilang_localize_top_videos(service, top_videos, max_updates=3):
@@ -876,6 +999,25 @@ def write_channel_growth_signals_and_brief(report: dict, retention_curves: dict 
     except Exception:
         pass
 
+    # Fetch live network summary for all 3 channels
+    network_stats = {}
+    for net_ck in ("main", "mobile", "ambience"):
+        try:
+            svc_n, cid_n, cname_n = _get_service_for_channel(net_ck)
+            if svc_n:
+                r_n = svc_n.channels().list(id=cid_n, part="statistics,snippet").execute()
+                it_n = (r_n.get("items") or [{}])[0]
+                st_n = it_n.get("statistics") or {}
+                network_stats[net_ck] = {
+                    "name": cname_n,
+                    "handle": (it_n.get("snippet") or {}).get("customUrl") or net_ck,
+                    "views": int(st_n.get("viewCount") or 0),
+                    "subs": int(st_n.get("subscriberCount") or 0),
+                    "videos": int(st_n.get("videoCount") or 0),
+                }
+        except Exception:
+            continue
+
     signals = {
         "updated_at": now_iso,
         "winner_series": winner_series,
@@ -883,6 +1025,8 @@ def write_channel_growth_signals_and_brief(report: dict, retention_curves: dict 
         "avg_30s_retention_pct": avg_30s_ret,
         "subs_per_1k_views": subs_per_1k,
         "studio_backlog": studio_backlog,
+        "network_stats": network_stats,
+        "analytics_v2_status": totals.get("api_status") or "ok",
         "series_needing_shorts": report.get("series_needing_shorts_coverage") or [],
     }
     tmp_sig = f"{GROWTH_SIGNALS_FILE}.tmp.{os.getpid()}"
@@ -893,19 +1037,34 @@ def write_channel_growth_signals_and_brief(report: dict, retention_curves: dict 
     # Render weekly_channel_brief.md (0% forbidden terms)
     top_wt = (report.get("top_videos_by_watch_time") or [])[:5]
     top_vel = (report.get("top_videos_by_velocity") or [])[:5]
+    v2_api_st = totals.get("api_status") or "ok"
+    v2_line = (
+        f"- **Watch Time (Analytics v2):** ⚠️ Disabled on GCP project `208182934307` (`403 accessNotConfigured` — enable YouTube Analytics API in Cloud Console to unlock)"
+        if v2_api_st == "disabled_in_gcp"
+        else f"- **Watch Time (Analytics v2):** {totals.get('estimated_hours_watched', 0)} hrs | **Channel Avg Retention:** {totals.get('average_view_percentage', 0)}%"
+    )
     brief_lines = [
-        "# Silent Game Archive — Weekly Channel Growth Brief",
+        "# Silent Archive Network — Weekly 3-Channel Growth Brief",
         f"_Generated: {now_iso[:19]} UTC_",
         "",
-        "## 1. Core Channel Scorecard",
+        "## 1. Core Channel Scorecard (Main)",
         f"- **Total Views:** {total_views:,}",
         f"- **Subscribers:** {total_subs:,} (**{subs_per_1k} subs / 1,000 views**)",
-        f"- **Watch Time (Analytics v2):** {totals.get('estimated_hours_watched', 0)} hrs | **Channel Avg Retention:** {totals.get('average_view_percentage', 0)}%",
+        v2_line,
         f"- **30-Second Hold Proxy (Long-Form Sample):** {f'{avg_30s_ret}%' if avg_30s_ret is not None else 'Sampling pending'}",
         f"- **Peak NY Release Hours (Ranked):** {', '.join(f'{h:02d}:00 ET' for h in peaks)}",
         "",
-        "## 2. Top Watch-Time Episodes",
+        "### 3-Channel Network Snapshot",
+        "| Channel | Handle | Videos | Views | Subscribers |",
+        "|---|---|---:|---:|---:|",
     ]
+    for net_ck in ("main", "mobile", "ambience"):
+        row = network_stats.get(net_ck)
+        if row:
+            brief_lines.append(
+                f"| {row['name']} | {row['handle']} | {row['videos']:,} | {row['views']:,} | {row['subs']:,} |"
+            )
+    brief_lines.extend(["", "## 2. Top Watch-Time Episodes"])
     for idx_w, vw in enumerate(top_wt, 1):
         t_clean = re.sub(r"(?i)\bwalk[- ]?throughs?\b", "Playthrough", str(vw.get("title", "")))
         brief_lines.append(f"{idx_w}. **{t_clean}** — {vw.get('watch_minutes', 0)} mins watched | AVD {vw.get('avd_min', 0)}m ({vw.get('retention_pct', 0)}%)")

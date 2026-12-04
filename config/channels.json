@@ -2,6 +2,7 @@
   "channels": {
     "main": {
       "name": "The Silent Game Archive",
+      "handle": "@thesilentgamearchive",
       "channel_id": "UCGZKYQYDbCg-xtUVYyShO-A",
       "tokens": [
         "token.json",
@@ -15,6 +16,7 @@
     },
     "ambience": {
       "name": "The Silent Ambience Archive",
+      "handle": "@thesilentambiencearchive",
       "channel_id": "UC-sSy5W8LmSA9t0TpMncidQ",
       "tokens": [
         "token_ambience.json"
@@ -26,6 +28,7 @@
     },
     "mobile": {
       "name": "The Silent Mobile Archive",
+      "handle": "@thesilentmobilearchive",
       "channel_id": "UCq_SQi47_e2wLNxPuiqfiXQ",
       "tokens": [
         "token_mobile.json"

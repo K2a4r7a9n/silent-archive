@@ -360,43 +360,55 @@ def _evaluate_past_swaps(state: dict, stats_by_id: dict, now_utc: datetime) -> i
     return evaluated
 
 
-def check_and_swap_underperforming_thumbnails(simulate=False, max_swaps=2):
-    """
-    Scans recent public long-form uploads (1.5 to 21 days live), computes a dynamic
-    channel-median baseline threshold, audits past swaps for lift ROI, and triggers
-    Collector-Poster-verified Variant B swaps via QuotaLedger & pending_thumbnail_sync.
-    """
+def _connect_watchdog_channel(ch_key: str, ledger):
+    """Connects cleanly to the target YouTube channel with strict expected_channel_id verification."""
     from analytics_optimizer import get_services
-    from quota_ledger import QuotaLedger
+    from channel_router import load_channels_config, is_channel_ready_for_upload
+    from youtube_uploader import get_authenticated_service, verify_target_channel
 
-    ledger = QuotaLedger()
-    services = get_services()
-    if not services:
-        print("[CTR WATCHDOG] No valid YouTube API tokens found.")
-        return []
+    if ch_key == "main":
+        for t_name, s in get_services():
+            if not ledger.can_afford(t_name, "set_thumbnail"):
+                continue
+            try:
+                verify_target_channel(s)
+                resp = s.channels().list(mine=True, part="contentDetails").execute()
+                items = resp.get("items", [])
+                if items:
+                    return s, t_name, items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
+            except Exception:
+                continue
+        return None, None, None
 
-    service = None
-    active_token = None
-    uploads_id = None
-    for t_name, s in services:
-        if not ledger.can_afford(t_name, "set_thumbnail"):
-            continue
-        try:
-            resp = s.channels().list(mine=True, part="contentDetails").execute()
-            items = resp.get("items", [])
-            if items:
-                uploads_id = items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
-                service = s
-                active_token = t_name
-                break
-        except Exception:
-            continue
+    ready, _reason = is_channel_ready_for_upload(ch_key)
+    if not ready:
+        return None, None, None
+    ch_cfg = (load_channels_config().get("channels") or {}).get(ch_key) or {}
+    cid = str(ch_cfg.get("channel_id") or "").strip()
+    ch_name = str(ch_cfg.get("name") or ch_key).strip()
+    tok_rel = str(ch_cfg.get("token_file") or ((ch_cfg.get("tokens") or [""])[0])).strip()
+    if not cid or not tok_rel:
+        return None, None, None
+    tok_path = tok_rel if os.path.isabs(tok_rel) else os.path.join(BASE_DIR, tok_rel)
+    if not os.path.exists(tok_path):
+        return None, None, None
+    tok_name = os.path.basename(tok_path)
+    if not ledger.can_afford(tok_name, "set_thumbnail"):
+        return None, None, None
+    try:
+        s = get_authenticated_service(tok_path)
+        verify_target_channel(s, expected_channel_id=cid, expected_label=ch_name)
+        resp = s.channels().list(id=cid, part="contentDetails").execute()
+        items = resp.get("items", [])
+        if items:
+            return s, tok_name, items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
+    except Exception:
+        pass
+    return None, None, None
 
-    if not service or not uploads_id:
-        print("[CTR WATCHDOG] Could not connect to a quota-eligible YouTube service.")
-        return []
 
-    state = load_watchdog_state()
+def _check_channel_ctr(ch_key: str, service, active_token: str, uploads_id: str, state: dict, ledger, simulate=False, max_swaps=2):
+    now_utc = datetime.now(timezone.utc)
     already_swapped = set(s.get("video_id") for s in state.get("swapped_videos", []))
 
     p_resp = service.playlistItems().list(
@@ -405,7 +417,6 @@ def check_and_swap_underperforming_thumbnails(simulate=False, max_swaps=2):
         maxResults=40,
     ).execute()
 
-    now_utc = datetime.now(timezone.utc)
     vid_ids = [
         it["snippet"]["resourceId"]["videoId"]
         for it in p_resp.get("items", [])
@@ -421,7 +432,7 @@ def check_and_swap_underperforming_thumbnails(simulate=False, max_swaps=2):
 
     median_vel, eff_threshold = compute_dynamic_velocity_threshold(video_items, now_utc)
     print(
-        f"\n[CTR WATCHDOG v3.0] Scanning {len(video_items)} recent videos "
+        f"\n[CTR WATCHDOG v3.0] [{ch_key}] Scanning {len(video_items)} recent videos "
         f"(Channel median: {median_vel:.2f} views/day | Dynamic threshold: < {eff_threshold:.2f} views/day)..."
     )
 
@@ -482,7 +493,7 @@ def check_and_swap_underperforming_thumbnails(simulate=False, max_swaps=2):
         ok_pair, reason_pair = is_valid_distinct_ab_pair(var_a_cand, var_b, pkg=meta_cand)
         if not ok_pair:
             print(
-                f"🛑 [CTR WATCHDOG BLOCKED] Variant B '{var_b}' failed distinct A/B check for '{title}': "
+                f"🛑 [CTR WATCHDOG BLOCKED] [{ch_key}] Variant B '{var_b}' failed distinct A/B check for '{title}': "
                 f"{reason_pair} — aborting swap!"
             )
             continue
@@ -497,12 +508,13 @@ def check_and_swap_underperforming_thumbnails(simulate=False, max_swaps=2):
         )
         if not integrity.get("passed", False):
             print(
-                f"🛑 [CTR WATCHDOG BLOCKED] Variant B '{var_b}' failed Collector Poster integrity check for '{title}': "
+                f"🛑 [CTR WATCHDOG BLOCKED] [{ch_key}] Variant B '{var_b}' failed Collector Poster integrity check for '{title}': "
                 f"{integrity.get('issues')} — aborting swap!"
             )
             continue
 
         action = {
+            "channel_key": ch_key,
             "video_id": vid_id,
             "title": title,
             "days_live": round(days_live, 1),
@@ -520,6 +532,7 @@ def check_and_swap_underperforming_thumbnails(simulate=False, max_swaps=2):
                 from youtube_uploader import upsert_pending_thumbnail_sync
                 upsert_pending_thumbnail_sync({
                     "video_id": vid_id,
+                    "channel_key": ch_key,
                     "thumbnail_path": var_b,
                     "title": title,
                     "game_title": game_cand,
@@ -528,19 +541,20 @@ def check_and_swap_underperforming_thumbnails(simulate=False, max_swaps=2):
                     "queued_at": now_utc.isoformat(),
                 }, base_dir=BASE_DIR)
                 action["action"] = "SWAP_QUEUED_COOLDOWN"
-                print(f"⏳ [A/B SWAP QUEUED] Thumb cooldown active ({int(thumb_cd)}s); queued Variant B for '{title}' ({vid_id}).")
+                print(f"⏳ [A/B SWAP QUEUED] [{ch_key}] Thumb cooldown active ({int(thumb_cd)}s); queued Variant B for '{title}' ({vid_id}).")
             else:
                 try:
                     media = MediaFileUpload(var_b, mimetype="image/jpeg", resumable=False)
                     service.thumbnails().set(videoId=vid_id, media_body=media).execute()
                     ledger.record_usage(active_token, "set_thumbnail")
-                    print(f"🚀 [A/B SWAP DEPLOYED] Swapped verified Variant B onto '{title}' ({vid_id}) [{velocity} < {eff_threshold} views/day]")
+                    print(f"🚀 [A/B SWAP DEPLOYED] [{ch_key}] Swapped verified Variant B onto '{title}' ({vid_id}) [{velocity} < {eff_threshold} views/day]")
                 except Exception as e:
                     e_s = str(e)
                     if "uploadRateLimitExceeded" in e_s or "rateLimitExceeded" in e_s:
                         from youtube_uploader import upsert_pending_thumbnail_sync
                         upsert_pending_thumbnail_sync({
                             "video_id": vid_id,
+                            "channel_key": ch_key,
                             "thumbnail_path": var_b,
                             "title": title,
                             "game_title": game_cand,
@@ -549,22 +563,53 @@ def check_and_swap_underperforming_thumbnails(simulate=False, max_swaps=2):
                             "queued_at": now_utc.isoformat(),
                         }, base_dir=BASE_DIR)
                         action["action"] = "SWAP_QUEUED_COOLDOWN"
-                        print(f"⏳ [A/B SWAP QUEUED] Rate limit hit; queued Variant B onto pending_thumbnail_sync for '{title}' ({vid_id}).")
+                        print(f"⏳ [A/B SWAP QUEUED] [{ch_key}] Rate limit hit; queued Variant B onto pending_thumbnail_sync for '{title}' ({vid_id}).")
                     else:
-                        print(f"[CTR WATCHDOG] Swap error on {vid_id}: {e}")
+                        print(f"[CTR WATCHDOG] [{ch_key}] Swap error on {vid_id}: {e}")
                         continue
         else:
-            print(f"💡 [A/B CANDIDATE] Would swap Variant B onto '{title}' ({vid_id}) [{velocity} < {eff_threshold} views/day]")
+            print(f"💡 [A/B CANDIDATE] [{ch_key}] Would swap Variant B onto '{title}' ({vid_id}) [{velocity} < {eff_threshold} views/day]")
 
         actions.append(action)
         state.setdefault("swapped_videos", []).append(action)
 
-    state["last_check"] = now_utc.isoformat()
-    state["last_channel_median_velocity"] = median_vel
-    state["last_effective_threshold"] = eff_threshold
-    save_watchdog_state(state)
-    print(f"[CTR WATCHDOG] Audit finished. Swaps recorded: {len(actions)}")
+    if ch_key == "main":
+        state["last_channel_median_velocity"] = median_vel
+        state["last_effective_threshold"] = eff_threshold
+    state.setdefault("by_channel", {})[ch_key] = {
+        "median_velocity": median_vel,
+        "effective_threshold": eff_threshold,
+        "checked_at": now_utc.isoformat(),
+    }
     return actions
+
+
+def check_and_swap_underperforming_thumbnails(simulate=False, max_swaps=2, channels=("main", "mobile", "ambience")):
+    """
+    Scans recent public long-form uploads (1.5 to 21 days live) independently per channel,
+    computes dynamic channel-median baseline thresholds, audits past swaps for lift ROI, and triggers
+    Collector-Poster-verified Variant B swaps via QuotaLedger & pending_thumbnail_sync.
+    """
+    from quota_ledger import QuotaLedger
+
+    ledger = QuotaLedger()
+    state = load_watchdog_state()
+    all_actions = []
+    for ch_key in channels:
+        service, active_token, uploads_id = _connect_watchdog_channel(ch_key, ledger)
+        if not service or not uploads_id:
+            if ch_key == "main":
+                print("[CTR WATCHDOG] Could not connect to a quota-eligible main YouTube service.")
+            continue
+        ch_actions = _check_channel_ctr(
+            ch_key, service, active_token, uploads_id, state, ledger, simulate=simulate, max_swaps=max_swaps
+        )
+        all_actions.extend(ch_actions)
+
+    state["last_check"] = datetime.now(timezone.utc).isoformat()
+    save_watchdog_state(state)
+    print(f"[CTR WATCHDOG] Audit finished across {list(channels)}. Swaps recorded: {len(all_actions)}")
+    return all_actions
 
 
 if __name__ == "__main__":

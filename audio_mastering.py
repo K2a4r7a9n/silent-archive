@@ -1332,7 +1332,9 @@ def master_video_audio(
         fade_filters = "afade=t=in:st=0:d=0.25,"
 
     tag_tokens = []
-    if "sa_music_shield_v2" in existing_comment:
+    if "sa_music_shield_v3" in existing_comment:
+        tag_tokens.append("sa_music_shield_v3")
+    elif "sa_music_shield_v2" in existing_comment:
         tag_tokens.append("sa_music_shield_v2")
     elif "sa_music_shield_v1" in existing_comment:
         tag_tokens.append("sa_music_shield_v1")

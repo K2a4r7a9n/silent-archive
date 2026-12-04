@@ -936,7 +936,7 @@ def rebalance_shorts_schedule(base_dir: str = None) -> dict:
             if qf.startswith("package_") and qf.endswith(".json"):
                 try:
                     pd = json.load(open(os.path.join(qdir, qf)))
-                    if not isinstance(pd, dict):
+                    if not isinstance(pd, dict) or pd.get("is_ambiance") or pd.get("is_compilation") or pd.get("is_standalone_highlight") or pd.get("is_gateway_cut"):
                         continue
                     gk = re.sub(r"[^a-z0-9]", "", (pd.get("game_title") or "").lower())
                     pt = int(float(pd.get("part_num") or 1))
@@ -1243,7 +1243,7 @@ def sync_shorts_to_longform_mapping(base_dir: str = None) -> dict:
         try:
             with open(pf_path, "r") as pf:
                 pd = json.load(pf)
-            if not isinstance(pd, dict):
+            if not isinstance(pd, dict) or pd.get("is_ambiance") or pd.get("is_compilation") or pd.get("is_standalone_highlight") or pd.get("is_gateway_cut"):
                 continue
             vid = pd.get("youtube_video_id") or pd.get("video_id")
             if not vid:
@@ -1373,7 +1373,7 @@ def diversify_queued_shorts_copy(base_dir: str = None) -> dict:
     for pf_path in pkg_files:
         try:
             pd = json.load(open(pf_path))
-            if not isinstance(pd, dict):
+            if not isinstance(pd, dict) or pd.get("is_ambiance") or pd.get("is_compilation") or pd.get("is_standalone_highlight") or pd.get("is_gateway_cut"):
                 continue
             gk = re.sub(r"[^a-z0-9]", "", (pd.get("game_title") or "").lower())
             pt = int(float(pd.get("part_num") or 1))

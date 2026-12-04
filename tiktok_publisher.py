@@ -395,9 +395,15 @@ def build_tiktok_caption(game_title: str, part_num: int, title: str, is_afk: boo
         hook_line = hook_pool[part_num % len(hook_pool)]
 
     tags = _build_game_hashtags(game_title, is_afk=is_afk)
+    try:
+        from channel_router import resolve_target_channel, get_channel_branding_info
+        ch_key = resolve_target_channel(game_title=game_title, is_short=True).get("channel_key", "main")
+        yt_handle = get_channel_branding_info(ch_key).get("handle_or_name") or "@thesilentgamearchive"
+    except Exception:
+        yt_handle = "@thesilentgamearchive"
     cta_variants = [
-        f"Full uncut {fps_tag} {game_title} Episode {part_num} is on YouTube (@thesilentgamearchive — link in bio)!",
-        f"Watch full {fps_tag} {game_title} Episode {part_num} on YouTube (@thesilentgamearchive — link in bio) 🎮",
+        f"Full uncut {fps_tag} {game_title} Episode {part_num} is on YouTube ({yt_handle} — link in bio)!",
+        f"Watch full {fps_tag} {game_title} Episode {part_num} on YouTube ({yt_handle} — link in bio) 🎮",
     ]
     return f"{hook_line} — {cta_variants[part_num % len(cta_variants)]} {tags}"[:2100]
 

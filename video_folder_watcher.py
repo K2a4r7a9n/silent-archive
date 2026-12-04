@@ -3805,9 +3805,10 @@ def _process_video_file_impl(video_path):
     # and extracts standalone 2-10 min Boss/Mission/Secret/Encounter highlights (in canary preview mode).
     intelligent_cut_report = None
     standalone_highlights = []
+    hl_canary_mode = (os.getenv("INTELLIGENT_HIGHLIGHT_CANARY", "0") == "1")
     if (not is_ambiance) and os.getenv("ENABLE_INTELLIGENT_CUTTER", "1") == "1":
         try:
-            from intelligent_cutter import run_intelligent_both_mode
+            from intelligent_cutter import run_intelligent_both_mode, stage_standalone_highlight_packages
             speech_segs_for_cut = (sp_full or {}).get("segments") or []
             if not speech_segs_for_cut:
                 from audio_mastering import get_video_speech_profile
@@ -3824,7 +3825,7 @@ def _process_video_file_impl(video_path):
                 has_live_commentary=has_live_commentary,
                 base_dir=BASE_DIR,
                 extract_highlights=(os.getenv("INTELLIGENT_EXTRACT_HIGHLIGHTS", "1") == "1"),
-                canary_mode=(os.getenv("INTELLIGENT_HIGHLIGHT_CANARY", "1") == "1"),
+                canary_mode=hl_canary_mode,
                 creation_date=date_badge if is_afk else "",
             )
             intelligent_cut_report = {
@@ -3834,6 +3835,23 @@ def _process_video_file_impl(video_path):
                 "report_path": icut_res.get("report_path"),
             }
             standalone_highlights = icut_res.get("highlights") or []
+            if standalone_highlights and not hl_canary_mode:
+                try:
+                    staged_hl = stage_standalone_highlight_packages(
+                        standalone_highlights,
+                        game_title=game_title,
+                        part_num=part_num,
+                        base_dir=BASE_DIR,
+                        is_ambiance=is_ambiance,
+                        res_label=stream_info.get("format_badge") or "1440p 60FPS",
+                        has_live_commentary=has_live_commentary,
+                        creation_date=(date_title or date_badge) if is_afk else "",
+                        chapters=chapters,
+                        logger=logger,
+                    )
+                    intelligent_cut_report["staged_highlights"] = len(staged_hl)
+                except Exception as st_hl_err:
+                    logger.warning(f"Standalone highlight staging notice for {filename}: {st_hl_err}")
             if (
                 icut_res.get("trimmed")
                 and icut_res.get("trimmed_output_path")
@@ -5702,14 +5720,15 @@ def process_staged_package(pkg_path):
             video_id=video_id,
             title=full_title,
             duration_sec=dur,
-            playlist_id=target_playlist_id
+            playlist_id=target_playlist_id,
+            channel_key=target_ch_key,
         )
         upsert_endscreen_blueprint(bp, blueprint_file=BLUEPRINT_FILE)
         is_ambiance_ep = bool(pkg.get("is_ambiance") or "ambience" in full_title.lower() or "ambiance" in full_title.lower())
         if int(part_num or 1) >= 2 and not is_ambiance_ep:
             prev_vid_for_bp = _find_previous_episode_video_id(game_title, int(part_num), channel_key=target_ch_key)
             if prev_vid_for_bp and video_id:
-                update_blueprint_next_video(prev_vid_for_bp, video_id, blueprint_file=BLUEPRINT_FILE)
+                update_blueprint_next_video(prev_vid_for_bp, video_id, blueprint_file=BLUEPRINT_FILE, channel_key=target_ch_key)
         logger.info(f"✅ Generated End Screen Binge Loop blueprint for {video_id}")
     except Exception as ebp:
         logger.warning(f"End screen blueprint notice: {ebp}")

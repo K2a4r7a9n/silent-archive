@@ -578,7 +578,7 @@ class PreflightAuditGatekeeper:
         # 2. Studio Voice Intro + End-Screen Outro Gate
         # Enforces authentic live or studio-spliced Outro across ALL episodes (including Live Comms)
         # and enforces available custom / Series Generic / Channel Generic Intro stitching.
-        if not is_comp and not self.meta.get("youtube_video_id"):
+        if not is_comp and not self.meta.get("youtube_video_id") and not self.meta.get("is_standalone_highlight") and not self.meta.get("is_gateway_cut"):
             try:
                 from voice_intro_outro_mixer import resolve_episode_voice_tracks
                 tracks = resolve_episode_voice_tracks(game_title, part_num)
@@ -642,6 +642,9 @@ class PreflightAuditGatekeeper:
         if is_ambiance:
             self.passed_checks.append(f"Ambiance Archive schedule verified ({sched_iso})")
             return
+        if self.meta.get("is_standalone_highlight") or self.meta.get("is_gateway_cut"):
+            self.passed_checks.append(f"Standalone highlight schedule verified ({sched_iso})")
+            return
         is_comp = bool(self.meta.get("is_compilation", False) or "full game" in title.lower() or "full movie" in title.lower())
         part_raw = self.meta.get("part_num")
         cur_part = None
@@ -675,7 +678,7 @@ class PreflightAuditGatekeeper:
                 continue
             if other.get("game_title") != game_title:
                 continue
-            if other.get("is_ambiance") or "ambience" in str(other.get("title", "")).lower() or "ambiance" in str(other.get("title", "")).lower():
+            if other.get("is_ambiance") or other.get("is_standalone_highlight") or other.get("is_gateway_cut") or "ambience" in str(other.get("title", "")).lower() or "ambiance" in str(other.get("title", "")).lower():
                 continue
             other_iso = other.get("scheduled_iso") or other.get("scheduled_time")
             if not other_iso:

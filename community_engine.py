@@ -318,7 +318,15 @@ def build_community_schedule():
         matching_graphic = item_data["graphic_card"]
         vid_line = f"🎬 Watch Full Episode: {item_data['video_url']}\n" if item_data.get("video_url") else ""
         pl_label = "Complete Series Playthrough Playlist:" if has_live else "Complete No-Commentary Playthrough Playlist:"
-        tail_tags = "#TheSilentGameArchive #LiveGameplay #Playthrough" if has_live else "#TheSilentGameArchive #Playthrough"
+        try:
+            from channel_router import resolve_target_channel, get_channel_branding_info
+            _item_ch = item_data.get("target_channel_key") or resolve_target_channel(game_title=game, is_short=False).get("channel_key", "main")
+            _ch_brand_c = get_channel_branding_info(_item_ch)
+            _brand_tag = f"#{_ch_brand_c['name'].replace(' ', '')}"
+        except Exception:
+            _item_ch = "main"
+            _brand_tag = "#TheSilentGameArchive"
+        tail_tags = f"{_brand_tag} #LiveGameplay #Playthrough" if has_live else f"{_brand_tag} #Playthrough"
 
         is_spotlight = (idx % 2 == 1) and bool(matching_graphic and os.path.exists(matching_graphic))
         if is_spotlight:
@@ -349,6 +357,7 @@ def build_community_schedule():
         entry = {
             "scheduled_slot": p_date,
             "game": game,
+            "target_channel_key": _item_ch,
             "part": item_data.get("part", 1),
             "topic": topic,
             "graphic_card": matching_graphic,
@@ -484,20 +493,36 @@ def publish_community_post_via_browser(post: dict, require_cdp_running: bool = F
                 pass
         page.set_viewport_size({"width": 1360, "height": 920})
         try:
-            page.goto("https://www.youtube.com/@thesilentgamearchive/posts", wait_until="domcontentloaded", timeout=45000)
+            from channel_router import resolve_target_channel, get_channel_branding_info
+            post_ch = (
+                post.get("target_channel_key")
+                or resolve_target_channel(game_title=post.get("game", ""), is_short=False).get("channel_key", "main")
+            )
+            br_info = get_channel_branding_info(post_ch)
+            ch_url = br_info.get("channel_url") or "https://www.youtube.com/@thesilentgamearchive"
+            ch_disp_name = br_info.get("name") or "The Silent Game Archive"
+            ch_slug_url = ch_url.replace("https://", "").replace("http://", "")
+        except Exception:
+            ch_url = "https://www.youtube.com/@thesilentgamearchive"
+            ch_disp_name = "The Silent Game Archive"
+            ch_slug_url = "www.youtube.com/@thesilentgamearchive"
+        posts_url = f"{ch_url}/posts"
+        try:
+            page.goto(posts_url, wait_until="domcontentloaded", timeout=45000)
             dialog = page.locator("ytd-backstage-post-dialog-renderer, button[aria-label='Add a text poll']").first
             try:
                 dialog.wait_for(state="attached", timeout=12000)
             except Exception:
                 # Switch to Brand Account if on personal channel
-                page.goto("https://www.youtube.com/channel_switcher?next=https%3A%2F%2Fwww.youtube.com%2F%40thesilentgamearchive%2Fposts", wait_until="domcontentloaded", timeout=30000)
+                from urllib.parse import quote as _url_quote
+                page.goto(f"https://www.youtube.com/channel_switcher?next={_url_quote(posts_url, safe='')}", wait_until="domcontentloaded", timeout=30000)
                 time.sleep(4.0)
-                sga = page.get_by_text("The Silent Game Archive")
+                sga = page.get_by_text(ch_disp_name)
                 if sga.count() > 0:
                     sga.first.click()
                     time.sleep(5.0)
-                if "@thesilentgamearchive/posts" not in page.url:
-                    page.goto("https://www.youtube.com/@thesilentgamearchive/posts", wait_until="domcontentloaded", timeout=30000)
+                if posts_url not in page.url and ch_slug_url.split("/")[-1] not in page.url:
+                    page.goto(posts_url, wait_until="domcontentloaded", timeout=30000)
                 dialog.wait_for(state="attached", timeout=12000)
 
             # Backup fresh rotated cookies to YT_COOKIES_FILE

@@ -317,22 +317,33 @@ def get_channel_branding_info(
     ent = (cfg.get("channels") or {}).get(channel_key) or {}
     ch_id = str(ent.get("channel_id") or "").strip()
     name = str(ent.get("name") or "The Silent Game Archive").strip()
+    handle = str(ent.get("handle") or ("@thesilentgamearchive" if channel_key == "main" else "")).strip()
+    if handle and not handle.startswith("@"):
+        handle = f"@{handle}"
 
     if channel_key == "main":
+        eff_id = ch_id or SILENT_ARCHIVE_CHANNEL_ID
+        eff_handle = handle or "@thesilentgamearchive"
+        ch_url = f"https://www.youtube.com/{eff_handle}"
         return {
             "channel_key": "main",
             "name": name,
-            "channel_id": ch_id or SILENT_ARCHIVE_CHANNEL_ID,
-            "channel_url": "https://www.youtube.com/@thesilentgamearchive",
-            "subscribe_url": "https://www.youtube.com/@thesilentgamearchive?sub_confirmation=1",
-            "handle_or_name": "@thesilentgamearchive",
+            "channel_id": eff_id,
+            "handle": eff_handle,
+            "channel_url": ch_url,
+            "subscribe_url": f"{ch_url}?sub_confirmation=1",
+            "handle_or_name": eff_handle,
         }
-    ch_url = f"https://www.youtube.com/channel/{ch_id}" if ch_id else "https://www.youtube.com"
+
+    ch_url = f"https://www.youtube.com/{handle}" if handle else (
+        f"https://www.youtube.com/channel/{ch_id}" if ch_id else "https://www.youtube.com"
+    )
     return {
         "channel_key": channel_key,
         "name": name,
         "channel_id": ch_id,
+        "handle": handle,
         "channel_url": ch_url,
         "subscribe_url": f"{ch_url}?sub_confirmation=1",
-        "handle_or_name": name,
+        "handle_or_name": handle or name,
     }

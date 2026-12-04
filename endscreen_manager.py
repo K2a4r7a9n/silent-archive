@@ -53,10 +53,17 @@ def calculate_endscreen_window(duration_sec, window_sec=20.0):
         "duration_sec": round(end_s - start_s, 2)
     }
 
-def generate_endscreen_blueprint(video_id, title, duration_sec, playlist_id=None, next_video_id=None):
-    """Creates a complete 3-element YouTube Studio End Screen blueprint."""
+def generate_endscreen_blueprint(video_id, title, duration_sec, playlist_id=None, next_video_id=None, channel_key=None):
+    """Creates a complete 3-element YouTube Studio End Screen blueprint scoped to the target channel."""
     window = calculate_endscreen_window(duration_sec, window_sec=15.0)
-    
+    try:
+        from channel_router import resolve_target_channel, get_channel_branding_info
+        eff_ch = (channel_key or "").strip().lower() or resolve_target_channel(game_title=title or "", is_short=False).get("channel_key", "main")
+        ch_id = get_channel_branding_info(eff_ch).get("channel_id") or "UCGZKYQYDbCg-xtUVYyShO-A"
+    except Exception:
+        eff_ch = (channel_key or "main").strip().lower()
+        ch_id = "UCGZKYQYDbCg-xtUVYyShO-A"
+
     elements = [
         {
             "type": "VIDEO",
@@ -78,15 +85,17 @@ def generate_endscreen_blueprint(video_id, title, duration_sec, playlist_id=None
             "type": "SUBSCRIBE",
             "position": "CENTER_BOTTOM",
             "coordinates": {"left": 0.42, "top": 0.60, "width": 0.16, "height": 0.28},
-            "channel_id": "UCGZKYQYDbCg-xtUVYyShO-A",
+            "channel_id": ch_id,
             "start_time": window["start_timestamp"],
             "end_time": window["end_timestamp"]
         }
     ]
-    
+
     return {
         "video_id": video_id,
         "title": title,
+        "target_channel_key": eff_ch,
+        "target_channel_id": ch_id,
         "total_duration": duration_sec,
         "endscreen_window": window,
         "elements": elements
@@ -230,10 +239,10 @@ def upsert_endscreen_blueprint(bp: dict, blueprint_file: str = BLUEPRINT_FILE) -
     _atomic_write_blueprints({"blueprints": updated}, blueprint_file=blueprint_file)
 
 
-def update_blueprint_next_video(prev_video_id: str, next_video_id: str, blueprint_file: str = BLUEPRINT_FILE) -> bool:
+def update_blueprint_next_video(prev_video_id: str, next_video_id: str, blueprint_file: str = BLUEPRINT_FILE, channel_key: str = None) -> bool:
     """
     Updates an earlier episode's End Screen VIDEO element from `BEST_FOR_VIEWER`
-    (or an older target) directly to `next_video_id` when the sequel goes live.
+    (or an older target) directly to `next_video_id` on the same channel when the sequel goes live.
     """
     if not prev_video_id or not next_video_id or not os.path.exists(blueprint_file):
         return False
@@ -245,9 +254,12 @@ def update_blueprint_next_video(prev_video_id: str, next_video_id: str, blueprin
 
     from datetime import datetime, timezone
     blueprints = data.get("blueprints", [])
+    eff_ch = (channel_key or "").strip().lower() or None
     changed = False
     for bp in blueprints:
         if bp.get("video_id") != prev_video_id:
+            continue
+        if eff_ch and (bp.get("target_channel_key") or "main").strip().lower() != eff_ch:
             continue
         for el in bp.get("elements", []):
             if str(el.get("type") or "").upper() == "VIDEO":

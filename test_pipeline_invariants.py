@@ -146,16 +146,16 @@ def run_all_invariant_checks() -> int:
     else:
         ok("Zero 'unknown'-status uploaded packages in upload_queue/")
 
-    # Check chronological schedule ordering per game + GTA VI priority (skipping standalone compilations & ambiance archives)
+    # Check chronological schedule ordering per game + GTA VI priority (skipping standalone compilations, highlights & ambiance archives)
     by_game_sched = {}
     for bn, d in ready_pkgs:
-        if d.get("is_ambiance") or d.get("is_compilation"):
+        if d.get("is_ambiance") or d.get("is_compilation") or d.get("is_standalone_highlight") or d.get("is_gateway_cut"):
             amb_sched = str(d.get("scheduled_time") or "").strip()
             amb_title = str(d.get("title") or "")
             if not amb_sched or "T" not in amb_sched:
-                fail(f"{bn}: compilation/ambiance ready package missing valid ISO scheduled_time ({amb_sched!r})!")
+                fail(f"{bn}: compilation/ambiance/highlight ready package missing valid ISO scheduled_time ({amb_sched!r})!")
             if any(fb in amb_title.lower() for fb in FORBIDDEN):
-                fail(f"{bn}: compilation/ambiance title contains forbidden term: {amb_title!r}")
+                fail(f"{bn}: compilation/ambiance/highlight title contains forbidden term: {amb_title!r}")
             continue
         gm = d.get("game_title", "")
         by_game_sched.setdefault(gm, []).append((int(float(d.get("part_num") or 1)), d.get("scheduled_time", ""), bn))
@@ -1844,14 +1844,14 @@ def run_all_invariant_checks() -> int:
         )
         for lc in ("es", "pt-BR", "de", "fr", "ja", "ko"):
             ld = mob_locs.get(lc, {}).get("description", "")
-            if "UCq_SQi47_e2wLNxPuiqfiXQ" not in ld or "thesilentgamearchive" in ld.lower() or "the silent game archive" in ld.lower():
-                fail(f"Localization {lc} for Mobile leaked Main branding or missed Mobile branding: {ld}")
+            if "@thesilentmobilearchive" not in ld or "thesilentgamearchive" in ld.lower() or "the silent game archive" in ld.lower():
+                fail(f"Localization {lc} for Mobile leaked Main branding or missed Mobile handle: {ld}")
 
         mob_cmt = acd_mod.build_comment_text("AFK Journey - Part 10", "vid123", description="", channel_key="mobile")
-        if "UCq_SQi47_e2wLNxPuiqfiXQ" not in mob_cmt or "PLREi-Y5H9S48" not in mob_cmt or "thesilentgamearchive" in mob_cmt.lower() or "the silent game archive" in mob_cmt.lower():
+        if "@thesilentmobilearchive" not in mob_cmt or "PLREi-Y5H9S48" not in mob_cmt or "thesilentgamearchive" in mob_cmt.lower() or "the silent game archive" in mob_cmt.lower():
             fail(f"Auto comment for Mobile leaked Main branding: {mob_cmt}")
         mob_short_cmt = acd_mod.build_comment_text("AFK Journey - Boss #Shorts", "vid124", description="", channel_key="mobile")
-        if "The Silent Mobile Archive" not in mob_short_cmt or "UCq_SQi47_e2wLNxPuiqfiXQ" not in mob_short_cmt or "thesilentgamearchive" in mob_short_cmt.lower():
+        if "The Silent Mobile Archive" not in mob_short_cmt or "@thesilentmobilearchive" not in mob_short_cmt or "thesilentgamearchive" in mob_short_cmt.lower():
             fail(f"Auto Short comment for Mobile leaked Main branding: {mob_short_cmt}")
 
         import compilation_builder as cb_mod
@@ -1867,6 +1867,47 @@ def run_all_invariant_checks() -> int:
         cm_mob = cb_mod._resolve_comp_channel_meta("AFK Journey")
         if cm_mob.get("channel_key") != "mobile" or cm_mob.get("playlist_id") != "PLREi-Y5H9S48":
             fail(f"compilation_builder._resolve_comp_channel_meta('AFK Journey') wrong: {cm_mob}")
+
+        # Exponential Growth Plan invariants: clean @handles, standalone highlight staging, 7 multi-channel growth engines
+        from channel_router import get_channel_branding_info
+        for exp_ck, exp_h in (
+            ("main", "@thesilentgamearchive"),
+            ("mobile", "@thesilentmobilearchive"),
+            ("ambience", "@thesilentambiencearchive"),
+        ):
+            br_info = get_channel_branding_info(exp_ck)
+            if br_info.get("handle") != exp_h or exp_h not in br_info.get("channel_url", ""):
+                fail(f"Channel {exp_ck} missing clean handle '{exp_h}': {br_info}")
+
+        import intelligent_cutter as ic_mod2
+        if not callable(getattr(ic_mod2, "stage_standalone_highlight_packages", None)):
+            fail("intelligent_cutter.stage_standalone_highlight_packages missing!")
+        vfw_p_src = inspect.getsource(vfw_mod._process_video_file_impl)
+        if 'INTELLIGENT_HIGHLIGHT_CANARY", "0"' not in vfw_p_src:
+            fail("_process_video_file_impl must default INTELLIGENT_HIGHLIGHT_CANARY to '0' with standalone highlight staging!")
+
+        for gmod_name in (
+            "analytics_optimizer.py",
+            "ctr_watchdog.py",
+            "endscreen_manager.py",
+            "community_engine.py",
+            "youtube_studio_auditor.py",
+            "tiktok_publisher.py",
+            "social_dispatcher.py",
+        ):
+            g_src = open(os.path.join(BASE_DIR, gmod_name), encoding="utf-8").read()
+            if "channel_router" not in g_src:
+                fail(f"Growth module {gmod_name} is missing channel_router multi-channel support!")
+
+        import endscreen_manager as es_mod
+        bp_mob = es_mod.generate_endscreen_blueprint("vid_m1", "AFK Journey - Boss", 300.0, playlist_id="PLREi-Y5H9S48", channel_key="mobile")
+        if bp_mob.get("target_channel_key") != "mobile" or bp_mob.get("target_channel_id") != "UCq_SQi47_e2wLNxPuiqfiXQ":
+            fail(f"endscreen_manager.generate_endscreen_blueprint failed Mobile channel isolation: {bp_mob}")
+
+        import tiktok_publisher as tt_mod
+        tt_cap = tt_mod.build_tiktok_caption("AFK Journey", 101, "Apex Stage 6 | AFK Journey #Shorts", is_afk=True, gt_info={"verified_mode": "Apex Stage 6"})
+        if "@thesilentmobilearchive" not in tt_cap or "@thesilentgamearchive" in tt_cap:
+            fail(f"tiktok_publisher caption for Mobile did not route handle cleanly: {tt_cap}")
 
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Channel Router, Story-Aware Intelligent Cutter, Thumbnail Showdown & Peak-First Shorts")
 

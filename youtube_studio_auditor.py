@@ -767,6 +767,7 @@ def sync_unlinked_shorts_related_videos(
     `shorts_schedule.json` atomically upon successful linkage.
     """
     from shorts_manager import sync_shorts_to_longform_mapping
+    from channel_router import resolve_target_channel
 
     sync_res = sync_shorts_to_longform_mapping(BASE_DIR)
     mapping_path = os.path.join(BASE_DIR, "shorts_to_longform_mapping.json")
@@ -777,10 +778,15 @@ def sync_unlinked_shorts_related_videos(
         map_data = json.load(mf)
     mappings = map_data.get("mappings", [])
     now_epoch_cmp = time.time()
-    all_unlinked = [
-        m for m in mappings
-        if not m.get("related_video_linked") and m.get("short_id") and m.get("longform_id")
-    ]
+    all_unlinked = []
+    for m in mappings:
+        if m.get("related_video_linked") or not m.get("short_id") or not m.get("longform_id"):
+            continue
+        sh_ch = m.get("target_channel_key") or resolve_target_channel(game_title=m.get("game", ""), is_short=True).get("channel_key", "main")
+        lf_ch = m.get("longform_channel_key") or resolve_target_channel(game_title=m.get("game", ""), is_short=False).get("channel_key", "main")
+        if sh_ch != lf_ch:
+            continue
+        all_unlinked.append(m)
     unlinked = [
         m for m in all_unlinked
         if (now_epoch_cmp - _parse_iso_epoch(m.get("last_link_attempt_at") or "")) >= 86400
@@ -905,9 +911,26 @@ def sync_unlinked_shorts_related_videos(
     }
 
 
-def _open_studio_page(page=None, launch_if_closed: bool = False):
+def _ensure_studio_channel(page, channel_key: str = "main") -> str:
+    """Navigates Chrome CDP page cleanly to the target YouTube Studio channel URL if needed."""
+    try:
+        from channel_router import load_channels_config
+        ch_cfg = (load_channels_config().get("channels") or {}).get(channel_key or "main") or {}
+        cid = str(ch_cfg.get("channel_id") or "").strip()
+        if cid and page is not None:
+            cur_u = page.url or ""
+            if f"/channel/{cid}" not in cur_u:
+                page.goto(f"https://studio.youtube.com/channel/{cid}", wait_until="domcontentloaded", timeout=30000)
+        return cid
+    except Exception:
+        return ""
+
+
+def _open_studio_page(page=None, launch_if_closed: bool = False, channel_key: str = "main"):
     """Helper returning `(pg, own_page, pw_ctx)` or `(None, None, None)` if CDP Chrome is offline."""
     if page is not None:
+        if channel_key and channel_key != "main":
+            _ensure_studio_channel(page, channel_key=channel_key)
         return page, None, None
     cdp_ok = _ensure_cdp_chrome() if launch_if_closed else _is_cdp_chrome_running()
     if not cdp_ok:
@@ -918,6 +941,8 @@ def _open_studio_page(page=None, launch_if_closed: bool = False):
     ctx = browser.contexts[0] if browser.contexts else browser.new_context()
     own_page = ctx.new_page()
     own_page.set_viewport_size({"width": 1440, "height": 1000})
+    if channel_key and channel_key != "main":
+        _ensure_studio_channel(own_page, channel_key=channel_key)
     return own_page, own_page, pw_ctx
 
 

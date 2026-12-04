@@ -221,13 +221,32 @@ def _build_chapter_thread_text(metadata):
     part = metadata.get("part_num", 1)
     chapters = metadata.get("chapters", [])
     playlist_id = metadata.get("playlist_id", "")
+    try:
+        from channel_router import resolve_target_channel, get_channel_branding_info, get_channel_playlist_id
+        ch_key = metadata.get("target_channel_key") or resolve_target_channel(
+            game_title=game, is_ambiance=bool(metadata.get("is_ambiance")), is_short=False
+        ).get("channel_key", "main")
+        ch_brand = get_channel_branding_info(ch_key)
+    except Exception:
+        ch_key = "main"
+        ch_brand = {"channel_url": "https://www.youtube.com/@thesilentgamearchive"}
+
     if not playlist_id:
-        try:
-            from auto_comment_daemon import get_playlist_for_game
-            _, pl_url = get_playlist_for_game(game)
-        except Exception:
-            pl_url = ""
-        pl_link = pl_url or "https://www.youtube.com/@thesilentgamearchive/playlists"
+        pl_url = ""
+        if ch_key != "main":
+            try:
+                pid_c = get_channel_playlist_id(ch_key, game_title=game)
+                if pid_c:
+                    pl_url = f"https://www.youtube.com/playlist?list={pid_c}"
+            except Exception:
+                pass
+        else:
+            try:
+                from auto_comment_daemon import get_playlist_for_game
+                _, pl_url = get_playlist_for_game(game, channel_key=ch_key)
+            except Exception:
+                pl_url = ""
+        pl_link = pl_url or f"{ch_brand.get('channel_url', 'https://www.youtube.com/@thesilentgamearchive')}/playlists"
     else:
         pl_link = f"https://www.youtube.com/playlist?list={playlist_id}"
 
@@ -292,10 +311,20 @@ def queue_social_release(metadata):
             poll_data = {}
 
     chapter_thread_text = _build_chapter_thread_text(metadata)
+    try:
+        from channel_router import resolve_target_channel
+        ch_key = metadata.get("target_channel_key") or resolve_target_channel(
+            game_title=metadata.get("game_title", ""),
+            is_ambiance=bool(metadata.get("is_ambiance")),
+            is_short=False,
+        ).get("channel_key", "main")
+    except Exception:
+        ch_key = "main"
 
     payload = {
         "type": "EPISODE",
         "game_title": metadata.get("game_title"),
+        "target_channel_key": ch_key,
         "part_num": part,
         "dynamic_subtitle": metadata.get("dynamic_subtitle", ""),
         "scheduled_iso": scheduled_iso,
