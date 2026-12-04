@@ -1780,6 +1780,17 @@ def run_all_invariant_checks() -> int:
         if len(afk_hls) != 4 or any("part " in h["title"].lower() or "(dec 4)" not in h["title"].lower() or any(fb in h["title"].lower() for fb in FORBIDDEN) for h in afk_hls):
             fail(f"AFK Journey standalone 45s-6m highlight extraction failed: {afk_hls}")
 
+        # Audit hardening invariants: Showdown Variant B in CTR Watchdog, Per-Channel Shorts Cap, Cross-Channel Parent Link Guard
+        cw_src = inspect.getsource(ctr_mod.find_or_build_variant_b)
+        reb_src = inspect.getsource(shorts_manager.rebalance_shorts_schedule)
+        up_sh_src2 = inspect.getsource(vfw_mod.upload_pending_shorts_from_queue)
+        if "compose_gaming_showdown_variant_b" not in cw_src:
+            fail("ctr_watchdog.find_or_build_variant_b missing $0.00 compose_gaming_showdown_variant_b priority path!")
+        if "resolve_target_channel" not in reb_src:
+            fail("shorts_manager.rebalance_shorts_schedule missing cross-channel resolve_target_channel parent_video_id guard!")
+        if "by_channel" not in up_sh_src2:
+            fail("upload_pending_shorts_from_queue missing per-channel by_channel daily cap tracking!")
+
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Channel Router, Story-Aware Intelligent Cutter, Thumbnail Showdown & Peak-First Shorts")
 
     print("\n" + "=" * 68)

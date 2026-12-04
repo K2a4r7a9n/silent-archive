@@ -231,6 +231,41 @@ def find_or_build_variant_b(game_title, part_num, expected_subtitle: str = "", a
             print(f"🧹 [CTR WATCHDOG] Rejected non-distinct Variant B '{c}': {reason}")
 
     if allow_generate and meta:
+        # Step 1 ($0.00): Prefer High-Contrast Native Gaming Showdown Variant B from crisp local keyframes
+        try:
+            from thumbnail_studio import compose_gaming_showdown_variant_b, save_optimal_jpeg
+            kfs = [kf for kf in (meta.get("keyframes") or []) if isinstance(kf, dict) and kf.get("file_path") and os.path.exists(kf["file_path"])]
+            kfs.sort(key=lambda x: -float(x.get("aesthetic_score") or 0.0))
+            if kfs and var_a and os.path.exists(var_a):
+                kf_cand = (kfs[1]["file_path"] if len(kfs) >= 2 else kfs[0]["file_path"])
+                meta_sd = dict(meta)
+                res_sd = compose_gaming_showdown_variant_b(kf_cand, meta_sd)
+                t_out_sd = os.path.join(THUMB_DIR, f"thumb_variant_B_{game_clean}_Part_{part_num}.jpg")
+                save_optimal_jpeg(res_sd, t_out_sd)
+                with open(f"{t_out_sd}.meta.json", "w", encoding="utf-8") as mf_sd:
+                    json.dump(
+                        {
+                            "game": game_title,
+                            "part": str(part_num),
+                            "subtitle": eff_sub,
+                            "variant": "B",
+                            "ab_showdown_mode": "watercolor_vs_gaming",
+                            "distinct_collector_poster": True,
+                        },
+                        mf_sd,
+                        indent=2,
+                    )
+                if os.path.exists(t_out_sd):
+                    meta_sd["variant_b_distinct_collector"] = True
+                    meta_sd["ab_showdown_mode"] = "watercolor_vs_gaming"
+                    ok_sd, _ = is_valid_distinct_ab_pair(var_a, t_out_sd, pkg=meta_sd)
+                    if ok_sd:
+                        _persist_distinct_variant_b_flag(game_title, part_num, t_out_sd)
+                        return t_out_sd
+        except Exception as sd_err:
+            print(f"[CTR WATCHDOG] Local Showdown Variant B note: {sd_err}")
+
+        # Step 2 (Paid fallback only if local Showdown Variant B could not be built): Gemini Variant B
         try:
             from thumbnail_studio import (
                 generate_distinct_variant_b_poster,

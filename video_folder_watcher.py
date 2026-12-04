@@ -6100,30 +6100,51 @@ def upload_pending_shorts_from_queue(max_uploads=2):
     today_utc_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     max_daily_shorts = 2
     daily_cap_file = os.path.join(QUEUE_DIR, ".shorts_upload_daily_cap.json")
-    daily_uploaded_today = 0
+    by_channel = {}
     try:
         if os.path.exists(daily_cap_file):
             with open(daily_cap_file, "r") as dcf:
                 dc_d = json.load(dcf)
             if dc_d.get("date") == today_utc_str:
-                daily_uploaded_today = int(dc_d.get("uploaded", 0))
+                raw_bc = dc_d.get("by_channel")
+                if isinstance(raw_bc, dict):
+                    by_channel = {str(k): int(v or 0) for k, v in raw_bc.items()}
+                elif int(dc_d.get("uploaded", 0) or 0) > 0:
+                    by_channel["main"] = int(dc_d["uploaded"])
     except Exception:
-        daily_uploaded_today = 0
+        by_channel = {}
 
-    # Reserve at least 1 guaranteed daily Short upload slot (2/2 when GTA VI Shorts are ready) BEFORE yielding to long-form!
+    from channel_router import resolve_target_channel
+    from youtube_uploader import verify_target_channel
+
+    main_uploaded_today = int(by_channel.get("main", 0))
+    # Reserve at least 1 guaranteed daily Short upload slot on main (2/2 when GTA VI Shorts are ready) BEFORE yielding to long-form!
     reserved_daily_floor = 2 if has_gta_ready_short else 1
-    if daily_uploaded_today >= max_daily_shorts:
+
+    # Filter to items whose target channel still has daily Short capacity AND is authorized/ready
+    eligible_items = []
+    for cand_s in ready_items:
+        r_chk = resolve_target_channel(game_title=cand_s.get("game") or cand_s.get("title") or "", is_short=True, filename=cand_s.get("file", ""))
+        ch_k_chk = r_chk.get("channel_key", "main")
+        if ch_k_chk != "main" and not r_chk.get("is_ready"):
+            continue
+        if int(by_channel.get(ch_k_chk, 0)) >= max_daily_shorts:
+            continue
+        eligible_items.append(cand_s)
+
+    if not eligible_items:
         return 0
 
-    if daily_uploaded_today >= reserved_daily_floor:
+    hold_extra_main_for_longform = False
+    if main_uploaded_today >= reserved_daily_floor:
         if os.path.exists(WATCH_DIR):
             for uf in os.listdir(WATCH_DIR):
                 if not uf.startswith(".") and uf.lower().endswith((".mp4", ".mov", ".mkv", ".webm", ".m4v")):
                     if has_gta_ready_short and not is_priority_launch_game(uf):
                         continue
-                    logger.info(f"⏳ Holding extra Short upload while unprocessed footage '{uf}' awaits pipeline (daily floor {daily_uploaded_today}/{reserved_daily_floor} met).")
-                    return 0
-        if os.path.exists(QUEUE_DIR):
+                    hold_extra_main_for_longform = True
+                    break
+        if (not hold_extra_main_for_longform) and os.path.exists(QUEUE_DIR):
             for qf_u in os.listdir(QUEUE_DIR):
                 if qf_u.startswith("package_") and qf_u.endswith(".json"):
                     try:
@@ -6132,19 +6153,27 @@ def upload_pending_shorts_from_queue(max_uploads=2):
                         if qd_u.get("status") in ("ready_for_upload", "awaiting_complete_package") and not qd_u.get("youtube_video_id"):
                             if has_gta_ready_short and not is_priority_launch_game(qd_u.get("game_title", "")):
                                 continue
-                            logger.info(f"⏳ Holding extra Short upload while long-form package '{qf_u}' takes priority (daily floor {daily_uploaded_today}/{reserved_daily_floor} met).")
-                            return 0
+                            hold_extra_main_for_longform = True
+                            break
                     except Exception:
                         pass
 
-    remaining_short_budget = max(0, max_daily_shorts - daily_uploaded_today)
-    # Follow shorts_schedule.json's rebalanced release_date order (which already prioritizes GTA VI + round-robin variety!)
-    ready_items.sort(key=lambda x: (x.get("release_date", "9999"), 0 if is_priority_launch_game(x.get("game") or x.get("title") or "") else 1))
+    if hold_extra_main_for_longform:
+        eligible_items = [
+            it for it in eligible_items
+            if resolve_target_channel(game_title=it.get("game") or it.get("title") or "", is_short=True, filename=it.get("file", "")).get("channel_key", "main") != "main"
+        ]
+        if not eligible_items:
+            logger.info(f"⏳ Holding extra Main Short upload while long-form footage/package awaits pipeline (main floor {main_uploaded_today}/{reserved_daily_floor} met).")
+            return 0
+
+    # Sort eligible items cleanly (earliest release_date first, GTA VI prioritized on tie)
+    eligible_items.sort(key=lambda x: (x.get("release_date", "9999"), 0 if is_priority_launch_game(x.get("game") or x.get("title") or "") else 1))
 
     ledger = QuotaLedger()
     uploaded_count = 0
 
-    for item in ready_items[:min(max_uploads, remaining_short_budget)]:
+    for item in eligible_items[:max(1, int(max_uploads))]:
         f_path = os.path.join(shorts_dir, item.get("file", ""))
         if not os.path.exists(f_path):
             continue
@@ -6246,21 +6275,23 @@ def upload_pending_shorts_from_queue(max_uploads=2):
                                     break
                     except Exception:
                         pass
-        if daily_uploaded_today >= reserved_daily_floor and (has_urgent_longform or (has_any_longform and not is_short_due_soon)):
-            logger.info("⏳ Holding extra Short upload while urgent/queued long-form episodes take priority.")
-            break
-
         # Multi-channel target routing for Shorts (never mis-upload mobile Shorts to main channel)
-        from channel_router import resolve_target_channel
-        from youtube_uploader import verify_target_channel
         sh_ch = resolve_target_channel(game_title=item.get("game") or item.get("title") or "", is_short=True, filename=item.get("file", ""))
-        if sh_ch.get("channel_key") != "main" and not sh_ch.get("is_ready"):
+        sh_ch_key = sh_ch.get("channel_key", "main")
+        if sh_ch_key != "main" and not sh_ch.get("is_ready"):
+            continue
+        if int(by_channel.get(sh_ch_key, 0)) >= max_daily_shorts:
             continue
 
-        # Check quota across all discovered tokens (if daily Short floor not yet met, only need 1650 units; otherwise preserve 3300)
-        min_short_units = 1650 if daily_uploaded_today < reserved_daily_floor else 3300
+        if sh_ch_key == "main" and int(by_channel.get("main", 0)) >= reserved_daily_floor and (has_urgent_longform or (has_any_longform and not is_short_due_soon)):
+            logger.info("⏳ Holding extra Main Short upload while urgent/queued long-form episodes take priority.")
+            continue
+
+        # Check quota across all discovered tokens (if daily Short floor not yet met on channel, need 1650 units; otherwise preserve 3300)
+        ch_uploaded_today = int(by_channel.get(sh_ch_key, 0))
+        min_short_units = 1650 if ch_uploaded_today < reserved_daily_floor else 3300
         from quota_ledger import discover_token_files
-        if sh_ch.get("channel_key") != "main":
+        if sh_ch_key != "main":
             chosen_token = os.path.basename(sh_ch.get("resolved_token_path"))
         else:
             chosen_token = None
@@ -6367,11 +6398,11 @@ def upload_pending_shorts_from_queue(max_uploads=2):
             item["video_id"] = vid_id
             item["status"] = "scheduled"
             uploaded_count += 1
-            daily_uploaded_today += 1
+            by_channel[sh_ch_key] = int(by_channel.get(sh_ch_key, 0)) + 1
             try:
                 tmp_dc = f"{daily_cap_file}.tmp.{os.getpid()}"
                 with open(tmp_dc, "w") as dcf_w:
-                    json.dump({"date": today_utc_str, "uploaded": daily_uploaded_today}, dcf_w, indent=2)
+                    json.dump({"date": today_utc_str, "uploaded": sum(by_channel.values()), "by_channel": by_channel}, dcf_w, indent=2)
                 os.replace(tmp_dc, daily_cap_file)
             except Exception:
                 pass

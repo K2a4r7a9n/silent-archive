@@ -912,7 +912,7 @@ def rebalance_shorts_schedule(base_dir: str = None) -> dict:
     data = json.load(open(sched_path))
     all_items = data.get("scheduled_shorts", [])
 
-    # Build lookup of parent (game_key, part_num) -> (youtube_video_id, res_badge)
+    # Build lookup of parent (game_key, part_num) -> (youtube_video_id, res_badge, target_channel_key)
     parent_lookup = {}
     if os.path.exists(qdir):
         for qf in os.listdir(qdir):
@@ -924,9 +924,10 @@ def rebalance_shorts_schedule(base_dir: str = None) -> dict:
                     gk = re.sub(r"[^a-z0-9]", "", (pd.get("game_title") or "").lower())
                     pt = int(float(pd.get("part_num") or 1))
                     vid = pd.get("youtube_video_id") or pd.get("video_id")
+                    t_ch = pd.get("target_channel_key") or "main"
                     t_str = (pd.get("title") or "").lower()
                     res_b = "Native Mobile 120FPS" if "afk" in gk else ("1440p 60FPS" if "1440p" in t_str else ("1080p 60FPS" if "1080p" in t_str else "4K 60FPS"))
-                    parent_lookup[(gk, pt)] = (vid, res_b)
+                    parent_lookup[(gk, pt)] = (vid, res_b, t_ch)
                 except Exception:
                     pass
 
@@ -960,8 +961,18 @@ def rebalance_shorts_schedule(base_dir: str = None) -> dict:
         gm = it.get("game") or "Gaming"
         pt = int(float(it.get("part") or 1))
         gk = re.sub(r"[^a-z0-9]", "", gm.lower())
-        p_vid, p_res = parent_lookup.get((gk, pt), (it.get("parent_video_id"), "4K 60FPS"))
-        if p_vid and it.get("parent_video_id") != p_vid:
+        from channel_router import resolve_target_channel
+        sh_ch = resolve_target_channel(game_title=gm, is_short=True, filename=fn).get("channel_key", "main")
+        p_vid, p_res, p_ch = parent_lookup.get((gk, pt), (it.get("parent_video_id"), "4K 60FPS", "main"))
+        if sh_ch != "main":
+            it["target_channel_key"] = sh_ch
+            it["playlist_url"] = get_playlist_url(gm, channel_key=sh_ch)
+            if p_ch == sh_ch and p_vid:
+                it["parent_video_id"] = p_vid
+            else:
+                p_vid = it.get("related_highlight_video_id")
+                it.pop("parent_video_id", None)
+        elif p_vid and it.get("parent_video_id") != p_vid:
             it["parent_video_id"] = p_vid
 
         # Clean awkward titles / resolution mismatches / dangling prepositions or chopped '#Sho'
@@ -1188,6 +1199,7 @@ def sync_shorts_to_longform_mapping(base_dir: str = None) -> dict:
             if (gk, pt) not in parent_lookup or not is_processed:
                 parent_lookup[(gk, pt)] = {
                     "video_id": vid,
+                    "target_channel_key": pd.get("target_channel_key") or "main",
                     "title": pd.get("title") or f"{pd.get('game_title', '')} - Part {pt}".strip(),
                 }
         except Exception:
@@ -1218,8 +1230,11 @@ def sync_shorts_to_longform_mapping(base_dir: str = None) -> dict:
         gk = re.sub(r"[^a-z0-9]", "", gm.lower())
         pt = int(float(s.get("part") or 1)) if s.get("part") is not None else None
         p_info = parent_lookup.get((gk, pt), {}) if pt is not None else {}
+        from channel_router import resolve_target_channel
+        s_ch = s.get("target_channel_key") or resolve_target_channel(game_title=gm, is_short=True, filename=s.get("file", "")).get("channel_key", "main")
 
-        long_id = s.get("related_highlight_video_id") or s.get("parent_video_id") or p_info.get("video_id")
+        same_ch_vid = p_info.get("video_id") if p_info.get("target_channel_key", "main") == s_ch else None
+        long_id = s.get("related_highlight_video_id") or (s.get("parent_video_id") if s_ch == "main" else None) or same_ch_vid
         if long_id and s.get("parent_video_id") != long_id:
             s["parent_video_id"] = long_id
             sched_dirty = True
