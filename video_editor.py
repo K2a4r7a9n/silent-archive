@@ -1575,7 +1575,50 @@ def detect_ambiance_recording(video_path: str, game_title: str = "") -> dict:
         median_corr = float(np.median(corrs))
         static_ratio = sum(1 for c in corrs if c >= 0.70) / float(len(corrs))
 
+        # Pause Menu Guard: reject completely frozen UI menus before ever classifying as Ambience
+        if median_corr >= 0.992:
+            return {
+                "is_ambiance": False,
+                "is_pause_menu": True,
+                "reason": f"frozen_pause_menu_detected (corr_med={median_corr:.4f}, static={static_ratio:.0%})",
+                "median_corr": round(median_corr, 4),
+                "static_ratio": round(static_ratio, 3),
+                "duration_sec": round(dur, 1),
+            }
+
         if median_corr >= 0.74 and static_ratio >= 0.75:
+            # OCR sanity check on middle frame to catch pause screens whose background shifts slightly
+            try:
+                mid_tmp = tempfile.mkdtemp(prefix="sa_pause_ocr_")
+                mid_img = os.path.join(mid_tmp, "mid.jpg")
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                        "-ss", str(int(dur * 0.5)), "-i", video_path,
+                        "-frames:v", "1", "-vf", "scale=960:-1", "-q:v", "4", mid_img,
+                    ],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+                )
+                if os.path.exists(mid_img):
+                    from game_vision_extractor import run_local_ocr_on_image
+                    ocr_low = str(run_local_ocr_on_image(mid_img) or "").lower()
+                    if (
+                        ("photo studio" in ocr_low and "settings" in ocr_low)
+                        or ("map" in ocr_low and "store" in ocr_low and "settings" in ocr_low)
+                        or ("resume" in ocr_low and "settings" in ocr_low and "quit" in ocr_low)
+                    ):
+                        shutil.rmtree(mid_tmp, ignore_errors=True)
+                        return {
+                            "is_ambiance": False,
+                            "is_pause_menu": True,
+                            "reason": f"frozen_pause_menu_ocr_detected (corr_med={median_corr:.3f})",
+                            "median_corr": round(median_corr, 3),
+                            "static_ratio": round(static_ratio, 3),
+                            "duration_sec": round(dur, 1),
+                        }
+                shutil.rmtree(mid_tmp, ignore_errors=True)
+            except Exception:
+                pass
             has_live = False
             try:
                 from audio_mastering import detect_live_voice_commentary
@@ -2492,6 +2535,13 @@ def auto_split_oversized_episodes(watch_dir, processed_base, logger=None):
 
         try:
             amb_info = detect_ambiance_recording(full_p, game_title=detected_game)
+            if amb_info.get("is_pause_menu"):
+                pm_msg = f"🛑 [PAUSE MENU DETECTED] Skipping episode splitter for stuck pause-menu recording '{f}' ({amb_info.get('reason')})."
+                if logger:
+                    logger.warning(pm_msg)
+                else:
+                    print(pm_msg)
+                continue
             if amb_info.get("is_ambiance"):
                 amb_msg = (
                     f"🌅 [AMBIANCE ARCHIVE DETECTED] Keeping '{f}' ({dur/3600:.2f}h) as ONE uncut "

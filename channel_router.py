@@ -107,6 +107,25 @@ def _resolve_existing_token(tokens: list, base_dir: str) -> Optional[str]:
     return None
 
 
+def get_channel_token_candidates(channel_key: str = "main", config_path: Optional[str] = None, base_dir: Optional[str] = None) -> list:
+    """Returns ordered existing OAuth token filenames for a target channel (`main`, `mobile`, `ambience`)."""
+    eff_base = base_dir or BASE_DIR
+    cfg = load_channels_config(config_path=config_path)
+    ch_cfg = (cfg.get("channels") or {}).get(channel_key or "main") or {}
+    raw_tokens = ch_cfg.get("tokens") or ch_cfg.get("token_files") or (["token.json"] if (channel_key or "main") == "main" else [])
+    found = []
+    for tok_name in raw_tokens:
+        t_str = str(tok_name or "").strip()
+        if not t_str:
+            continue
+        t_path = t_str if os.path.isabs(t_str) else os.path.join(eff_base, t_str)
+        if os.path.exists(t_path) and os.path.isfile(t_path):
+            found.append(t_str)
+    if not found and (channel_key or "main") == "main":
+        found = ["token.json"]
+    return found
+
+
 def resolve_target_channel(
     game_title: str = "",
     is_ambiance: bool = False,

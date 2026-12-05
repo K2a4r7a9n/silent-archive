@@ -39,9 +39,7 @@ LOCAL_FIRST_TASKS = frozenset(
         "social_hook",
         "tiktok_hook",
         "editorial_intro_outro",
-        "watcher_game_id",
         "video_editor_ios",
-        "editorial_game_id",
         "youtube_reply",
         "tiktok_reply",
         "twitter_daemon",
@@ -50,6 +48,8 @@ LOCAL_FIRST_TASKS = frozenset(
 
 BUDGET_FALLBACK_TASKS = frozenset(
     {
+        "watcher_game_id",
+        "editorial_game_id",
         "chapters",
         "subtitle",
         "shorts_dynamic_pick",

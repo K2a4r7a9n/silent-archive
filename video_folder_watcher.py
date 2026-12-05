@@ -1599,6 +1599,88 @@ def audit_stream_health(video_path):
 
     return True, "HEALTH_OK"
 
+
+def _detect_pillarbox_crop_filter(video_path: str):
+    """Detects ultrawide pillarbox sidebars (e.g. 3440x1440 -> 2560x1440) and returns an FFmpeg crop filter."""
+    try:
+        info = probe_video_stream(video_path)
+        w = int(info.get("width") or 0)
+        h = int(info.get("height") or 0)
+        dur = float(info.get("duration") or 0.0)
+        if w <= int(h * 1.9) or h < 720:
+            return None
+        target_w = int(round(h * (16.0 / 9.0)))
+        if target_w % 2 != 0:
+            target_w -= 1
+        x_off = max(0, (w - target_w) // 2)
+        if x_off < 80:
+            return None
+
+        tmp_p = os.path.join(LOGS_DIR, f".pillarbox_chk_{os.getpid()}.jpg")
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-ss", str(int(max(5.0, min(dur * 0.25, 180.0)))),
+                "-i", video_path, "-frames:v", "1", "-q:v", "3", tmp_p,
+            ],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+        )
+        if not os.path.exists(tmp_p):
+            return None
+        import numpy as np
+        from PIL import Image as _PILImage
+        with _PILImage.open(tmp_p) as im_pb:
+            arr = np.asarray(im_pb.convert("L"), dtype=np.float32)
+        try:
+            os.remove(tmp_p)
+        except OSError:
+            pass
+        if arr.shape[1] < w * 0.9:
+            return None
+        bar_w = max(8, int(x_off * 0.85))
+        left_mean = float(arr[:, :bar_w].mean())
+        right_mean = float(arr[:, -bar_w:].mean())
+        center_mean = float(arr[:, x_off:x_off + target_w].mean())
+        if left_mean < 12.0 and right_mean < 12.0 and center_mean >= 18.0:
+            return f"crop={target_w}:{h}:{x_off}:0"
+    except Exception:
+        return None
+    return None
+
+
+def _apply_pillarbox_crop_inplace(video_path: str, crop_filter: str) -> bool:
+    """Crops pillarboxed ultrawide video cleanly to 16:9 full-bleed while copying audio."""
+    if not crop_filter or not os.path.exists(video_path):
+        return False
+    os.makedirs(STAGING_DIR, exist_ok=True)
+    ext = os.path.splitext(video_path)[1] or ".mp4"
+    tmp_out = os.path.join(STAGING_DIR, f".crop_{os.getpid()}_{os.path.basename(video_path)}{ext}")
+    for enc_args in (
+        ["-c:v", "h264_videotoolbox", "-b:v", "18M", "-allow_sw", "1"],
+        ["-c:v", "libx264", "-preset", "fast", "-crf", "18"],
+    ):
+        try:
+            res = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", video_path, "-vf", crop_filter,
+                    *enc_args, "-pix_fmt", "yuv420p", "-c:a", "copy",
+                    "-map_metadata", "0", "-movflags", "+faststart", tmp_out,
+                ],
+                capture_output=True, text=True, timeout=7200,
+            )
+            if res.returncode == 0 and os.path.exists(tmp_out) and os.path.getsize(tmp_out) > 1024 * 1024:
+                shutil.move(tmp_out, video_path)
+                return True
+        except Exception as ce:
+            logger.warning(f"Pillarbox crop attempt ({enc_args[1]}) notice: {ce}")
+        if os.path.exists(tmp_out):
+            try:
+                os.remove(tmp_out)
+            except OSError:
+                pass
+    return False
+
 def get_next_part_num(game_title):
     """
     Multi-source Part number resolver: scans processed/, upload_queue/, schedule_state.json,
@@ -2020,7 +2102,10 @@ def detect_game_from_video(video_path, filename):
                     vis_client,
                     model="gemini-3.5-flash-lite",
                     contents=vis_imgs + [
-                        "Identify the exact video game shown in these gameplay screenshots (e.g. Grand Theft Auto VI, Call of Duty: Modern Warfare 4 DMZ, Clicky Islands). Reply with ONLY the canonical game title."
+                        "Identify the exact video game shown in these screenshots "
+                        "(e.g. Grand Theft Auto VI, Call of Duty: Modern Warfare 4 DMZ, AFK Journey, Shred Dead, Poppy Playtime). "
+                        "Note: Leonida/Vice City beaches, ocean night vistas, motels, or a 'VI / Map / Game / Store / Photo Studio' "
+                        "pause menu are Grand Theft Auto VI. Reply with ONLY the canonical game title."
                     ],
                     task="watcher_game_id",
                     thinking_budget=0,
@@ -2986,11 +3071,31 @@ def _process_video_file_impl(video_path):
         try:
             from video_editor import detect_ambiance_recording
             amb_info = detect_ambiance_recording(video_path, game_title=game_title) or {}
+            if amb_info.get("is_pause_menu"):
+                pm_dir = os.path.join(BASE_DIR, "quarantine", "pause_menus")
+                os.makedirs(pm_dir, exist_ok=True)
+                pm_dest = os.path.join(pm_dir, filename)
+                logger.warning(
+                    f"🛑 [PAUSE MENU QUARANTINE] '{filename}' is a stuck pause menu ({amb_info.get('reason')}) — moving to '{pm_dest}'."
+                )
+                try:
+                    shutil.move(video_path, pm_dest)
+                except Exception as pme:
+                    logger.error(f"Failed moving pause menu {filename} to quarantine: {pme}")
+                return False
             is_ambiance = bool(amb_info.get("is_ambiance"))
         except Exception as amb_e:
             logger.warning(f"Ambiance detection notice for {filename}: {amb_e}")
 
     logger.info(f"🎮 Target Game Series Confirmed: '{game_title}' (Confidence: {confidence:.0%}, Mobile: {is_afk}, Ambiance: {is_ambiance})")
+
+    if is_ambiance:
+        crop_filter_amb = _detect_pillarbox_crop_filter(video_path)
+        if crop_filter_amb:
+            logger.info(f"✂️ [AMBIANCE 16:9 CROP] Removing black pillarbox sidebars from '{filename}' via '{crop_filter_amb}'...")
+            if _apply_pillarbox_crop_inplace(video_path, crop_filter_amb):
+                stream_info = probe_video_stream(video_path)
+                logger.info(f"✅ [AMBIANCE 16:9 CROP] Cropped '{filename}' -> {stream_info.get('width')}x{stream_info.get('height')} ({stream_info.get('format_badge')})")
 
     clean_game_dir = game_title.replace(" ", "_").replace(":", "")
     amb_key = ""
@@ -5301,6 +5406,31 @@ def process_staged_package(pkg_path):
                 expected_channel_id=ch_route.get("channel_id"),
                 expected_label=ch_route.get("name"),
             )
+            try:
+                vid_dur_chk = float(pkg.get("duration") or probe_video_stream(dest_path).get("duration") or 0.0)
+            except Exception:
+                vid_dur_chk = 0.0
+            if vid_dur_chk > 895.0:
+                lu_cool_file = f".yt_longupload_cooldown_{target_ch_key}.json"
+                if _read_queue_cooldown(lu_cool_file) > 0:
+                    logger.info(
+                        f"⏸️ [LONG UPLOAD VERIFICATION HOLD] Holding >15m {target_ch_key} video '{filename}' "
+                        f"until Intermediate Features phone verification unlocks long uploads."
+                    )
+                    return False
+                try:
+                    ch_st_res = yt.channels().list(part="status", mine=True).execute()
+                    ledger.record_usage(ACTIVE_TOKEN_NAME, "list")
+                    lu_status = ((ch_st_res.get("items") or [{}])[0].get("status") or {}).get("longUploadsStatus", "")
+                    if lu_status != "allowed":
+                        _write_queue_cooldown(lu_cool_file, 3600, f"longUploadsStatus={lu_status}")
+                        logger.warning(
+                            f"🛑 [LONG UPLOAD VERIFICATION HOLD] Channel '{ch_route.get('name')}' longUploadsStatus={lu_status!r} — "
+                            f"holding >15m video '{filename}' cleanly (0 upload quota wasted) until SMS phone verification is enabled."
+                        )
+                        return False
+                except Exception as lu_err:
+                    logger.debug(f"longUploadsStatus check note for {target_ch_key}: {lu_err}")
         else:
             selected_tok, active_remaining = ledger.select_token("upload", preferred_token=ACTIVE_TOKEN_NAME)
             if not selected_tok or active_remaining < 1650:
@@ -5545,6 +5675,7 @@ def process_staged_package(pkg_path):
                         "video_id": video_id,
                         "title": pkg.get("title", f"{game_title} - Part {part_num}"),
                         "master_path": thumb_path,
+                        "target_channel_key": pkg.get("target_channel_key") or target_ch_key,
                         "scheduled_publish_at": pub_iso,
                         "publish_at_disarmed": False,
                     }, base_dir=BASE_DIR)
@@ -5566,6 +5697,7 @@ def process_staged_package(pkg_path):
                         "video_id": video_id,
                         "title": pkg.get("title", f"{game_title} - Part {part_num}"),
                         "master_path": thumb_path,
+                        "target_channel_key": pkg.get("target_channel_key") or target_ch_key,
                         "scheduled_publish_at": pub_iso,
                         "publish_at_disarmed": True if pub_iso else False,
                         "update_status": {
@@ -5618,6 +5750,7 @@ def process_staged_package(pkg_path):
                         "video_id": video_id,
                         "title": pkg.get("title", f"{game_title} - Part {part_num}"),
                         "master_path": thumb_path,
+                        "target_channel_key": pkg.get("target_channel_key") or target_ch_key,
                         "thumb_already_set": True,
                         "update_status": status_payload
                     }, base_dir=BASE_DIR)
@@ -6696,6 +6829,7 @@ def audit_and_heal_series_schedule_order(check_live_oembed=False):
                             "video_id": vid,
                             "title": d.get("title", f"{g_title} - Part {p_int}"),
                             "master_path": d.get("thumbnail_path") or d.get("thumbnail_file"),
+                            "target_channel_key": d.get("target_channel_key") or "main",
                             "update_status": {
                                 "privacyStatus": "private",
                                 "publishAt": new_iso,
@@ -6735,6 +6869,7 @@ def audit_and_heal_series_schedule_order(check_live_oembed=False):
                         "video_id": vid,
                         "title": d.get("title", f"{g_title} - Full Movie"),
                         "master_path": d.get("thumbnail_path") or d.get("thumbnail_file"),
+                        "target_channel_key": d.get("target_channel_key") or "main",
                         "update_status": {
                             "privacyStatus": "private",
                             "publishAt": new_iso,
@@ -6803,6 +6938,7 @@ def audit_and_heal_series_schedule_order(check_live_oembed=False):
                             "video_id": vid,
                             "title": d.get("title", f"{g_title} - Part {p_int}"),
                             "master_path": d.get("thumbnail_path") or d.get("thumbnail_file"),
+                            "target_channel_key": d.get("target_channel_key") or "main",
                             "update_status": {
                                 "privacyStatus": "public",
                                 "publishAt": None,
@@ -6878,32 +7014,60 @@ def _flush_thumbnail_sync_queue(sync_file_path: str, max_thumb_uploads: int = No
     from google.oauth2.credentials import Credentials
     from google.auth.transport.requests import Request
     from googleapiclient.discovery import build
+    from channel_router import get_channel_token_candidates
 
-    yt_services = []
-    for tf_cand in ("token.json", "token_secondary.json", "token_3.json"):
-        if os.path.exists(tf_cand):
-            try:
-                c_cand = Credentials.from_authorized_user_file(tf_cand)
-                if c_cand.expired and c_cand.refresh_token:
-                    c_cand.refresh(Request())
-                    try:
-                        from youtube_uploader import save_oauth_token_atomic
-                        save_oauth_token_atomic(tf_cand, c_cand)
-                    except Exception:
-                        pass
-                yt_services.append((tf_cand, build("youtube", "v3", credentials=c_cand)))
-            except Exception:
-                pass
-    if not yt_services:
-        yt_services.append(("default", get_authenticated_service()))
+    built_token_svcs = {}
 
-    svc_idx = 0
+    def _get_channel_services(ch_key_req: str) -> list:
+        ch_norm = str(ch_key_req or "main").strip() or "main"
+        cands = get_channel_token_candidates(ch_norm, base_dir=BASE_DIR)
+        out = []
+        for tf_cand in cands:
+            if tf_cand in built_token_svcs:
+                if built_token_svcs[tf_cand] is not None:
+                    out.append((tf_cand, built_token_svcs[tf_cand]))
+                continue
+            tf_abs = tf_cand if os.path.isabs(tf_cand) else os.path.join(BASE_DIR, tf_cand)
+            if os.path.exists(tf_abs):
+                try:
+                    c_cand = Credentials.from_authorized_user_file(tf_abs)
+                    if c_cand.expired and c_cand.refresh_token:
+                        c_cand.refresh(Request())
+                        try:
+                            from youtube_uploader import save_oauth_token_atomic
+                            save_oauth_token_atomic(tf_abs, c_cand)
+                        except Exception:
+                            pass
+                    svc_obj = build("youtube", "v3", credentials=c_cand)
+                    built_token_svcs[tf_cand] = svc_obj
+                    out.append((tf_cand, svc_obj))
+                except Exception:
+                    built_token_svcs[tf_cand] = None
+        if not out and ch_norm == "main":
+            out.append(("default", get_authenticated_service()))
+        return out
+
+    # Per-channel runtime state so one channel's quota/403 never stalls other channels
+    ch_svc_idx = {}
+    ch_quota_exhausted = {}
+    ch_thumb_limit = {
+        "main": _read_queue_cooldown(".yt_thumb_cooldown.json") > 0,
+        "mobile": _read_queue_cooldown(".yt_thumb_cooldown_mobile.json") > 0,
+        "ambience": _read_queue_cooldown(".yt_thumb_cooldown_ambience.json") > 0,
+    }
     remaining_pt = []
-    api_quota_exhausted = False
-    thumb_limit_exhausted = _read_queue_cooldown(".yt_thumb_cooldown.json") > 0
     pushed_thumbs_count = 0
 
     for idx_pt, item_pt in enumerate(pt_list):
+        item_ch_key = str(item_pt.get("target_channel_key") or "main").strip() or "main"
+        yt_services = _get_channel_services(item_ch_key)
+        svc_idx = ch_svc_idx.get(item_ch_key, 0)
+        api_quota_exhausted = ch_quota_exhausted.get(item_ch_key, False)
+        if item_ch_key not in ch_thumb_limit:
+            ch_cool_name = ".yt_thumb_cooldown.json" if item_ch_key == "main" else f".yt_thumb_cooldown_{item_ch_key}.json"
+            ch_thumb_limit[item_ch_key] = _read_queue_cooldown(ch_cool_name) > 0
+        thumb_limit_exhausted = ch_thumb_limit[item_ch_key]
+
         if api_quota_exhausted:
             remaining_pt.append(item_pt)
             continue
@@ -6913,10 +7077,10 @@ def _flush_thumbnail_sync_queue(sync_file_path: str, max_thumb_uploads: int = No
             del_tok_label, del_svc = yt_services[min(svc_idx, len(yt_services) - 1)]
             try:
                 del_svc.videos().delete(id=vid_pt).execute()
-                logger.info(f"🧹 [{queue_label} CLEANUP SYNC] Deleted superseded video {vid_pt} ({item_pt.get('title', '')})")
+                logger.info(f"🧹 [{queue_label} CLEANUP SYNC] Deleted superseded video {vid_pt} ({item_pt.get('title', '')}) [{item_ch_key}]")
             except Exception as del_err:
                 if "quotaExceeded" in str(del_err):
-                    api_quota_exhausted = True
+                    ch_quota_exhausted[item_ch_key] = True
                     try:
                         QuotaLedger().mark_quota_exhausted(del_tok_label, reason=str(del_err))
                     except Exception:
@@ -6940,7 +7104,7 @@ def _flush_thumbnail_sync_queue(sync_file_path: str, max_thumb_uploads: int = No
                     remaining_pt.append(item_pt)
             except Exception as be:
                 if "quotaExceeded" in str(be):
-                    api_quota_exhausted = True
+                    ch_quota_exhausted[item_ch_key] = True
                     try:
                         QuotaLedger().mark_quota_exhausted("token.json", reason=str(be))
                     except Exception:
@@ -6959,6 +7123,7 @@ def _flush_thumbnail_sync_queue(sync_file_path: str, max_thumb_uploads: int = No
                 remaining_pt.append(item_pt)
                 continue
 
+            cool_file_ch = ".yt_thumb_cooldown.json" if item_ch_key == "main" else f".yt_thumb_cooldown_{item_ch_key}.json"
             while not pushed_ok and not thumb_limit_exhausted and mp_pt and os.path.exists(mp_pt) and svc_idx < len(yt_services):
                 tf_label, yt_svc = yt_services[svc_idx]
                 try:
@@ -6970,7 +7135,7 @@ def _flush_thumbnail_sync_queue(sync_file_path: str, max_thumb_uploads: int = No
                         QuotaLedger().record_usage(tf_label, "set_thumbnail")
                     except Exception:
                         pass
-                    logger.info(f"🖼️ [{queue_label} THUMBNAIL SYNC] Successfully pushed queued thumbnail for {item_pt.get('title') or item_pt.get('label')} ({vid_pt}) via {tf_label}!")
+                    logger.info(f"🖼️ [{queue_label} THUMBNAIL SYNC] Successfully pushed queued thumbnail for {item_pt.get('title') or item_pt.get('label')} ({vid_pt}) [{item_ch_key}] via {tf_label}!")
                     pushed_ok = True
                     pushed_thumbs_count += 1
                     item_pt["thumb_already_set"] = True
@@ -6979,29 +7144,40 @@ def _flush_thumbnail_sync_queue(sync_file_path: str, max_thumb_uploads: int = No
                 except Exception as te:
                     te_str = str(te)
                     if "uploadRateLimitExceeded" in te_str or "uploaded too many thumbnails" in te_str.lower():
-                        _write_queue_cooldown(".yt_thumb_cooldown.json", 3600, te_str)
-                        logger.warning(f"⏸️ [{queue_label} THUMBNAIL RATE LIMIT] Channel rolling thumbnail cap active ({vid_pt}); backing off 60m.")
+                        _write_queue_cooldown(cool_file_ch, 3600, te_str)
+                        logger.warning(f"⏸️ [{queue_label} THUMBNAIL RATE LIMIT] Channel '{item_ch_key}' rolling thumbnail cap active ({vid_pt}); backing off 60m.")
                         thumb_limit_exhausted = True
+                        ch_thumb_limit[item_ch_key] = True
                         break
                     elif "quotaExceeded" in te_str:
-                        logger.warning(f"⚠️ [{queue_label} THUMB QUOTA EXHAUSTED] {tf_label} exhausted YouTube Data API quota for {vid_pt}: {te_str[:140]}")
+                        logger.warning(f"⚠️ [{queue_label} THUMB QUOTA EXHAUSTED] {tf_label} exhausted YouTube Data API quota for {vid_pt} [{item_ch_key}]: {te_str[:140]}")
                         try:
                             QuotaLedger().mark_quota_exhausted(tf_label, reason=te_str)
                         except Exception:
                             pass
                         svc_idx += 1
+                        ch_svc_idx[item_ch_key] = svc_idx
                         if svc_idx >= len(yt_services):
                             api_quota_exhausted = True
                             thumb_limit_exhausted = True
+                            ch_quota_exhausted[item_ch_key] = True
+                            ch_thumb_limit[item_ch_key] = True
                             break
                     elif any(k in te_str for k in ("429", "403")):
-                        logger.warning(f"⚠️ [{queue_label} THUMB TOKEN SKIP] {tf_label} could not set thumbnail for {vid_pt}: {te_str[:140]}")
+                        logger.warning(f"⚠️ [{queue_label} THUMB TOKEN SKIP] {tf_label} could not set thumbnail for {vid_pt} [{item_ch_key}]: {te_str[:140]}")
                         svc_idx += 1
+                        ch_svc_idx[item_ch_key] = svc_idx
                         if svc_idx >= len(yt_services):
                             thumb_limit_exhausted = True
+                            ch_thumb_limit[item_ch_key] = True
+                            if item_ch_key != "main" and "403" in te_str:
+                                _write_queue_cooldown(cool_file_ch, 21600, f"403_phone_verification_needed:{te_str[:120]}")
+                                logger.warning(
+                                    f"⏸️ [{queue_label} THUMB VERIFICATION BACKOFF] Backing off '{item_ch_key}' thumbnail sync 6h until SMS Intermediate Features is enabled."
+                                )
                             break
                     else:
-                        logger.warning(f"Thumbnail sync error for {vid_pt}: {te}")
+                        logger.warning(f"Thumbnail sync error for {vid_pt} [{item_ch_key}]: {te}")
                         break
 
             if not pushed_ok:
@@ -7047,7 +7223,7 @@ def _flush_thumbnail_sync_queue(sync_file_path: str, max_thumb_uploads: int = No
                         )
                     except Exception as disarm_err:
                         if "quotaExceeded" in str(disarm_err):
-                            api_quota_exhausted = True
+                            ch_quota_exhausted[item_ch_key] = True
                             try:
                                 QuotaLedger().mark_quota_exhausted(disarm_tok_label, reason=str(disarm_err))
                             except Exception:
@@ -7137,7 +7313,7 @@ def _flush_thumbnail_sync_queue(sync_file_path: str, max_thumb_uploads: int = No
                             add_video_to_playlist(meta_svc, vid_pt, pl_id)
                 except Exception as te_title:
                     if "quotaExceeded" in str(te_title):
-                        api_quota_exhausted = True
+                        ch_quota_exhausted[item_ch_key] = True
                         try:
                             QuotaLedger().mark_quota_exhausted(tf_meta_label, reason=str(te_title))
                         except Exception:
@@ -7380,6 +7556,7 @@ def run_watcher_loop():
                                                     "video_id": pk_d["youtube_video_id"],
                                                     "title": pk_d.get("title", f"{g_pr} - Part {p_pr}"),
                                                     "master_path": t_out,
+                                                    "target_channel_key": pk_d.get("target_channel_key") or "main",
                                                     "force_thumbnail_overwrite": True,
                                                 }, base_dir=BASE_DIR)
                                         except Exception:

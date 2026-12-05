@@ -615,6 +615,7 @@ def upload_video(service, video_path, metadata, thumbnail_path, publish_iso):
                         "video_id": video_id,
                         "title": metadata.get("title", video_id),
                         "master_path": thumbnail_path,
+                        "target_channel_key": metadata.get("target_channel_key") or "main",
                         "scheduled_publish_at": publish_iso,
                         "publish_at_disarmed": True,
                         "update_status": {
@@ -632,6 +633,7 @@ def upload_video(service, video_path, metadata, thumbnail_path, publish_iso):
                         "video_id": video_id,
                         "title": metadata.get("title", video_id),
                         "master_path": thumbnail_path,
+                        "target_channel_key": metadata.get("target_channel_key") or "main",
                         "scheduled_publish_at": publish_iso,
                         "publish_at_disarmed": False,
                     })
@@ -680,6 +682,7 @@ def upload_video(service, video_path, metadata, thumbnail_path, publish_iso):
                         "video_id": video_id,
                         "title": metadata.get("title", video_id),
                         "master_path": thumbnail_path,
+                        "target_channel_key": metadata.get("target_channel_key") or "main",
                         "thumb_already_set": True,
                         "scheduled_publish_at": publish_iso,
                         "update_status": status_payload
