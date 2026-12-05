@@ -158,7 +158,8 @@ def run_all_invariant_checks() -> int:
                 fail(f"{bn}: compilation/ambiance/highlight title contains forbidden term: {amb_title!r}")
             continue
         gm = d.get("game_title", "")
-        by_game_sched.setdefault(gm, []).append((int(float(d.get("part_num") or 1)), d.get("scheduled_time", ""), bn))
+        ch_k = d.get("target_channel_key") or "main"
+        by_game_sched.setdefault(gm, []).append((int(float(d.get("part_num") or 1)), d.get("scheduled_time", ""), bn, ch_k))
     for gm, items in by_game_sched.items():
         items.sort(key=lambda x: x[0])
         for i in range(1, len(items)):
@@ -167,7 +168,7 @@ def run_all_invariant_checks() -> int:
     if "Grand Theft Auto VI" in by_game_sched:
         earliest_gta = min(x[1] for x in by_game_sched["Grand Theft Auto VI"])
         earliest_other = min(
-            (x[1] for g, lst in by_game_sched.items() if g != "Grand Theft Auto VI" for x in lst),
+            (x[1] for g, lst in by_game_sched.items() if g != "Grand Theft Auto VI" for x in lst if x[3] == "main"),
             default="9999",
         )
         if earliest_gta <= earliest_other:

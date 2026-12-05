@@ -58,7 +58,9 @@ def _send_macos_alert(title: str, msg: str) -> None:
 def _is_cdp_chrome_running() -> bool:
     """Non-launching probe to check if workspace Chrome CDP session (127.0.0.1:9224) is active."""
     try:
-        urllib.request.urlopen(f"{CDP_URL}/json", timeout=1.5)
+        # Bypass HTTP_PROXY/HTTPS_PROXY so localhost CDP traffic never hits an external proxy.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener.open(f"{CDP_URL}/json", timeout=1.5)
         return True
     except Exception:
         return False
@@ -760,6 +762,7 @@ def sync_unlinked_shorts_related_videos(
     max_links: int = 5,
     dry_run: bool = False,
     launch_if_closed: bool = False,
+    channel_key: str = "main",
 ) -> dict:
     """
     Refreshes `shorts_to_longform_mapping.json` and links unlinked Shorts in YouTube Studio
@@ -772,19 +775,24 @@ def sync_unlinked_shorts_related_videos(
     sync_res = sync_shorts_to_longform_mapping(BASE_DIR)
     mapping_path = os.path.join(BASE_DIR, "shorts_to_longform_mapping.json")
     if not os.path.exists(mapping_path):
-        return {"status": "ok", "pending_unlinked": 0, "linked": 0, "results": []}
+        return {"status": "ok", "pending_unlinked": 0, "skipped_future_parents": 0, "linked": 0, "results": []}
 
     with open(mapping_path, "r") as mf:
         map_data = json.load(mf)
     mappings = map_data.get("mappings", [])
     now_epoch_cmp = time.time()
+    future_sched_vids = _load_future_scheduled_video_ids()
+    skipped_future_parents = 0
     all_unlinked = []
     for m in mappings:
         if m.get("related_video_linked") or not m.get("short_id") or not m.get("longform_id"):
             continue
         sh_ch = m.get("target_channel_key") or resolve_target_channel(game_title=m.get("game", ""), is_short=True).get("channel_key", "main")
         lf_ch = m.get("longform_channel_key") or resolve_target_channel(game_title=m.get("game", ""), is_short=False).get("channel_key", "main")
-        if sh_ch != lf_ch:
+        if sh_ch != lf_ch or (channel_key and sh_ch != channel_key):
+            continue
+        if str(m.get("longform_id") or "") in future_sched_vids:
+            skipped_future_parents += 1
             continue
         all_unlinked.append(m)
     unlinked = [
@@ -801,7 +809,7 @@ def sync_unlinked_shorts_related_videos(
         )
     )
     if not unlinked:
-        return {"status": "ok", "pending_unlinked": 0, "linked": 0, "results": []}
+        return {"status": "ok", "pending_unlinked": 0, "skipped_future_parents": skipped_future_parents, "linked": 0, "results": []}
 
     if not dry_run:
         cdp_ready = _ensure_cdp_chrome() if launch_if_closed else _is_cdp_chrome_running()
@@ -809,6 +817,7 @@ def sync_unlinked_shorts_related_videos(
             return {
                 "status": "skipped_cdp_offline",
                 "pending_unlinked": len(unlinked),
+                "skipped_future_parents": skipped_future_parents,
                 "linked": 0,
                 "results": [],
             }
@@ -906,6 +915,7 @@ def sync_unlinked_shorts_related_videos(
     return {
         "status": out_status,
         "pending_unlinked": max(0, len(unlinked) - len(resolved_ids)),
+        "skipped_future_parents": skipped_future_parents,
         "linked": linked_now,
         "results": results,
     }
@@ -1215,7 +1225,20 @@ def pin_channel_comment_studio(video_id: str, page=None, dry_run: bool = False, 
         if dry_run:
             return {"video_id": video_id, "checked_at": checked_at, "status": "dry_run_ready", "pinned": False}
 
-        comment_row = pg.locator("ytcp-comment-thread:has-text('The Silent Game Archive'), ytcp-comment:has-text('The Silent Game Archive')").first
+        comment_row = pg.locator(
+            "ytcp-comment-thread:has-text('@thesilentgamearchive'), "
+            "ytcp-comment:has-text('@thesilentgamearchive'), "
+            "ytcp-comment-thread:has-text('The Silent Game Archive'), "
+            "ytcp-comment:has-text('The Silent Game Archive'), "
+            "ytcp-comment-thread:has-text('@thesilentmobilearchive'), "
+            "ytcp-comment:has-text('@thesilentmobilearchive'), "
+            "ytcp-comment-thread:has-text('The Silent Mobile Archive'), "
+            "ytcp-comment:has-text('The Silent Mobile Archive'), "
+            "ytcp-comment-thread:has-text('@thesilentambiencearchive'), "
+            "ytcp-comment:has-text('@thesilentambiencearchive'), "
+            "ytcp-comment-thread:has-text('The Silent Ambience Archive'), "
+            "ytcp-comment:has-text('The Silent Ambience Archive')"
+        ).first
         if comment_row.count() > 0:
             menu_btn = comment_row.locator("button[aria-label*='Action menu' i], ytcp-icon-button[aria-label*='Action' i]").first
             if menu_btn.count() > 0:
@@ -1247,7 +1270,7 @@ def pin_channel_comment_studio(video_id: str, page=None, dry_run: bool = False, 
                 pass
 
 
-def sync_unpinned_channel_comments_studio(max_pins: int = 3, dry_run: bool = False, launch_if_closed: bool = False) -> dict:
+def sync_unpinned_channel_comments_studio(max_pins: int = 3, dry_run: bool = False, launch_if_closed: bool = False, channel_key: str = "main") -> dict:
     """Pins unpinned channel comments logged in `commented_videos.json` via Studio."""
     if not os.path.exists(COMMENTED_VIDEOS_PATH):
         return {"status": "ok", "pending_unpinned": 0, "pinned": 0, "results": []}
@@ -1256,7 +1279,12 @@ def sync_unpinned_channel_comments_studio(max_pins: int = 3, dry_run: bool = Fal
     cmap = c_data.get("commented_video_ids", {})
     now_epoch_pin = time.time()
     future_sched_vids = _load_future_scheduled_video_ids()
-    all_raw_unpinned = [(vid, meta) for vid, meta in cmap.items() if isinstance(meta, dict) and not meta.get("pinned_in_studio")]
+    all_raw_unpinned = [
+        (vid, meta) for vid, meta in cmap.items()
+        if isinstance(meta, dict)
+        and not meta.get("pinned_in_studio")
+        and (not channel_key or (meta.get("target_channel_key") or "main") == channel_key)
+    ]
     all_unpinned = [(vid, meta) for vid, meta in all_raw_unpinned if str(vid) not in future_sched_vids]
     skipped_unreleased = len(all_raw_unpinned) - len(all_unpinned)
     unpinned = [
@@ -1537,13 +1565,15 @@ def enable_thumbnail_ab_test_studio(
                 pass
 
 
-def sync_thumbnail_ab_tests_studio(max_tests: int = 1, dry_run: bool = False, launch_if_closed: bool = False) -> dict:
+def sync_thumbnail_ab_tests_studio(max_tests: int = 1, dry_run: bool = False, launch_if_closed: bool = False, channel_key: str = "main") -> dict:
     """Enables YouTube Studio Test & Compare on uploaded episodes having verified Variant A & B posters."""
     cands = []
     for qp in sorted(glob.glob(os.path.join(QUEUE_DIR, "package_*.json")), key=os.path.getmtime, reverse=True):
         try:
             with open(qp, "r") as f:
                 pkg = json.load(f)
+            if channel_key and (pkg.get("target_channel_key") or "main") != channel_key:
+                continue
             vid = pkg.get("youtube_video_id")
             va = pkg.get("thumbnail_path")
             vb = pkg.get("thumbnail_variant_b") or pkg.get("thumbnail_variant_b_path")
