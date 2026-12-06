@@ -102,12 +102,89 @@ HEARTBEAT_FILE = os.path.join(LOGS_DIR, "watcher_heartbeat.json")
 HEALTH_ALERTS_FILE = os.path.join(LOGS_DIR, "health_alerts.json")
 
 
+def enhance_grounded_ctr_hook(
+    sub_val: str,
+    chapters: list = None,
+    game_title: str = "",
+    part_num=None,
+) -> str:
+    """
+    Rewrites an episode subtitle into a punchy, curiosity-gap / high-CTR hook
+    strictly grounded in actual episode events or chapters (never fabricated,
+    0% forbidden terms, Ambience/AFK Journey untouched).
+    """
+    raw_sub = re.sub(r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b", "Playthrough", str(sub_val or "")).strip()
+    raw_sub = re.sub(r"\s+", " ", raw_sub).strip(" -:|")
+    if not raw_sub:
+        return "Story Progression"
+
+    gl = str(game_title or "").lower()
+    if "afk" in gl or "ambience" in gl or "ambiance" in gl:
+        return raw_sub
+
+    up_prefixes = ("INSANE ", "CRAZY ", "WE MADE IT", "NEW ", "END OF", "THE CRAZIEST", "A BRAND NEW")
+    if raw_sub.startswith(up_prefixes):
+        return raw_sub
+
+    corpus = (raw_sub + " " + " ".join(str(c or "") for c in (chapters or []))).lower()
+    is_plural_end = bool(re.search(r"(?:kills|fights|brawls|cars|heists|raids|chases)\s*$", raw_sub.lower()))
+
+    def _fit_hook(cand: str, limit: int = 48) -> str:
+        c = re.sub(r"\s+", " ", cand).strip()
+        if len(c) <= limit:
+            return c
+        trimmed = c[:limit].rsplit(" ", 1)[0].rstrip(" -:,;&(")
+        return trimmed + ("!" if c.endswith("!") and not trimmed.endswith("!") else "")
+
+    # 1. Major location / arrival milestones
+    if any(k in corpus for k in ("entering vice city", "arriving in vice city", "going to vice city", "welcome to vice city", "first time in vice")):
+        return _fit_hook(f"WE MADE IT TO VICE CITY! {raw_sub}")
+
+    # 2. New apartment / safehouse / base upgrade
+    if any(k in corpus for k in ("new apartment", "new safehouse", "new hideout", "penthouse", "mansion", "moving in")):
+        return _fit_hook(f"NEW Safehouse Upgrade! {raw_sub}")
+
+    # 3. End of an Era / Finale / New Chapter
+    if any(k in corpus for k in ("end of an era", "final mission", "grand finale", "season finale")):
+        return _fit_hook(f"End of an Era — {raw_sub}!")
+    if any(k in corpus for k in ("new chapter", "chapter 2", "chapter 3", "act 2", "act 3", "act ii", "act iii")):
+        return _fit_hook(f"A Brand New Chapter: {raw_sub}!")
+
+    # 4. Crazy death / crash / instant karma
+    if any(k in corpus for k in ("crazy death", "flipped car crash", "car crash", "instant karma", "wasted", "fatal crash")):
+        return _fit_hook(f"CRAZY {raw_sub}!")
+
+    # 5. New car / rare ride / vehicle steal or boost
+    if any(k in corpus for k in ("new car", "supercar", "crawler", "karin", "enduro", "car boost", "respray")):
+        if raw_sub.lower().startswith("steal"):
+            return _fit_hook(f"Stealing {raw_sub.split(' ', 1)[1]}!")
+        return _fit_hook(f"NEW Ride & {raw_sub}!") if len(raw_sub) <= 34 else _fit_hook(f"INSANE New Ride — {raw_sub}")
+
+    # 6. High-intensity combat / chase / heist hooks
+    if any(k in corpus for k in ("shootout", "heist", "raid", "ambush", "gunfight", "police chase", "police escape", "brawl", "boss")):
+        p_int = 0
+        try:
+            p_int = int(float(part_num or 0))
+        except Exception:
+            p_int = 0
+        variant_idx = p_int % 3
+        if variant_idx == 1 and not is_plural_end and ":" not in raw_sub:
+            return _fit_hook(f"{raw_sub} Goes Sideways!")
+        if variant_idx == 2 and ":" not in raw_sub:
+            return _fit_hook(f"The Craziest {raw_sub}!")
+        return _fit_hook(f"INSANE {raw_sub}!")
+
+    return raw_sub
+
+
 def format_hook_first_episode_title(
     game_title: str,
     sub_val: str,
     part_num,
     badge: str = "1440p 60FPS",
     has_live_commentary: bool = False,
+    chapters: list = None,
+    enable_ctr_hook: bool = True,
 ) -> str:
     """
     Formats Browse-first episode titles (<=100 chars, 0% forbidden terms) by putting
@@ -115,6 +192,17 @@ def format_hook_first_episode_title(
     """
     clean_hook = re.sub(r"(?i)\bwalk[- ]?throughs?\b|\bwalkthrus?\b", "Playthrough", str(sub_val or "")).strip()
     clean_hook = re.sub(r"\s+", " ", clean_hook).strip(" -:|") or "Story Progression"
+    if enable_ctr_hook:
+        sub_l = clean_hook.lower()
+        explicit_milestone = any(
+            k in sub_l for k in (
+                "entering vice city", "arriving in vice city", "going to vice city", "welcome to vice city",
+                "new apartment", "new safehouse", "new hideout", "end of an era", "new chapter",
+                "crazy death", "flipped car crash", "new car",
+            )
+        )
+        if chapters or explicit_milestone:
+            clean_hook = enhance_grounded_ctr_hook(clean_hook, chapters=chapters, game_title=game_title, part_num=part_num)
     mode_suffix = "Live Comms" if has_live_commentary else "No Commentary"
     g_clean = str(game_title or "Gameplay").strip()
     p_str = str(part_num).strip()
@@ -4121,7 +4209,11 @@ def _process_video_file_impl(video_path):
         mode_suffix = "Live Comms" if has_live_commentary else "No Commentary"
         is_gta_hook = "grand theft auto" in game_title.lower() or "gta" in game_title.lower()
         if p_int >= 2 or is_gta_hook:
-            return format_hook_first_episode_title(game_title, sub_val, part_num, badge, has_live_commentary=has_live_commentary)
+            return format_hook_first_episode_title(
+                game_title, sub_val, part_num, badge,
+                has_live_commentary=has_live_commentary,
+                chapters=chapters,
+            )
         return f"{game_title} - Part 1: {sub_val} | {badge} {mode_suffix}"
 
     full_title = _build_episode_title(subtitle)

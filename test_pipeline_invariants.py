@@ -2162,6 +2162,22 @@ def run_all_invariant_checks() -> int:
     for req_k in ("metrics", "shorts_by_category", "thumbnail_ab_tests_active", "auth_split_status", "packaging_flags"):
         if req_k not in wl_s11:
             fail(f"build_outside_perspective_watchlist missing '{req_k}'")
+
+    import shorts_manager as _sm_s11
+    h_vice = vf_mod.enhance_grounded_ctr_hook("Arriving in Vice City", game_title="Grand Theft Auto VI", part_num=10)
+    h_safe = vf_mod.enhance_grounded_ctr_hook("New Safehouse & Garage", game_title="Grand Theft Auto VI", part_num=11)
+    h_death = vf_mod.enhance_grounded_ctr_hook("Crazy Death at Bridge", game_title="Grand Theft Auto VI", part_num=12)
+    h_era = vf_mod.enhance_grounded_ctr_hook("End of an Era Finale", game_title="Grand Theft Auto VI", part_num=13)
+    h_car = vf_mod.enhance_grounded_ctr_hook("New Car Test Drive", game_title="Grand Theft Auto VI", part_num=14)
+    if "VICE CITY" not in h_vice or "Safehouse" not in h_safe or "CRAZY" not in h_death or "End of an Era" not in h_era or "Ride" not in h_car:
+        fail(f"enhance_grounded_ctr_hook milestone formatting failed: {(h_vice, h_safe, h_death, h_era, h_car)}")
+    if any(t in (h_vice + h_safe + h_death + h_era + h_car).lower() for t in FORBIDDEN):
+        fail("enhance_grounded_ctr_hook emitted forbidden term!")
+
+    _c1 = _sm_s11.build_varied_short_copy("Grand Theft Auto VI", "INSANE Hospital Shootout!", part_num=42, category="combat", seed_key="s11_ctr_a")
+    _c2 = _sm_s11.build_varied_short_copy("Grand Theft Auto VI", _sm_s11._strip_all_wrappers(_c1["title"], "Grand Theft Auto VI"), part_num=42, category="combat", seed_key="s11_ctr_a")
+    if _sm_s11._strip_all_wrappers(_c1["title"], "Grand Theft Auto VI") != _sm_s11._strip_all_wrappers(_c2["title"], "Grand Theft Auto VI"):
+        fail(f"CTR Short wrapper stripping not idempotent: {_c1['title']} vs {_c2['title']}")
     ok("Section 11 verified: 3-Project Split + Spillover OAuth Router & Outside-Perspective Growth Watchdog verified")
 
     print("\n" + "=" * 68)

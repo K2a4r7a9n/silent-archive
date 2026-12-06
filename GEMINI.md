@@ -11,6 +11,7 @@ All code, metadata, and agent workflows MUST adhere unconditionally to [CHANNEL_
 - **Lexical Sanitation (`0%` Forbidden Terms)**: Never emit `walkthrough`, `walk-through`, or `walkthru` in titles, descriptions, tags, thumbnails, VTT subtitles, social copy, or scripts. Use `Playthrough`, `Gameplay`, `No Commentary`, `Complete Game`, `Full Movie`.
 - **Title Specificity, No Truncation & Content Chapters**:
   - Ban generic placeholders (`Night City Quests`, `Stage Progression`, `Daily Objectives`, `Mission Progression`, `Gameplay & Story`, `Exploration & World`, etc.) and mid-word truncation.
+  - **Grounded High-CTR / Curiosity-Gap Hooks**: Punchy curiosity/milestone framing (`WE MADE IT TO VICE CITY!`, `NEW Safehouse Upgrade!`, `CRAZY ...!`, `INSANE ...!`, `A Brand New Chapter`, `End of an Era`) is encouraged on Main gaming episodes & Shorts whenever 100% grounded in real video chapters/events (`<= 100` chars, `0%` forbidden terms; Ambience keeps calm serene titles).
   - Extract ground-truth quest/boss/landmark titles via `game_vision_extractor.py` or `game_missions_db.json`.
   - Include Mail / Alliance / League / Guild updates, code redemptions, and game patch notes in episode **chapters** and **descriptions** whenever present.
 - **AFK Journey Exclusivity & Recording Date**:

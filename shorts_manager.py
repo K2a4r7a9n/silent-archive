@@ -647,15 +647,18 @@ def _strip_all_wrappers(raw_txt: str, game_title: str = "", c_date: str = "") ->
         s = re.sub(rf"(?:\s+(?:in\s+)?(?:{g_pat})(?:\s+(?:Push|Ambience|Soundscape))?\s*|\s*\((?:{g_pat})\)\s*|\s*[|—-]\s*(?:{g_pat})(?:\s+(?:Push|Ambience|Soundscape))?\s*)$", "", s, flags=re.I).strip()
         s = re.sub(r"\s*[|—-]\s*(?:World\s+)?(?:Ambience|Soundscape)$", "", s, flags=re.I).strip()
         s = _STYLE_PREFIX_STRIP_RE.sub("", s).strip()
+        s = re.sub(r"^(?:INSANE|CRAZY|The\s+Craziest)\s+", "", s, flags=re.I).strip()
+        s = re.sub(r"^When\s+(.+?)\s+Goes\s+(?:COMPLETELY\s+)?Wrong\.{0,3}(?:\s*\([^)]+\))?$", r"\1", s, flags=re.I).strip()
+        s = re.sub(rf"\s+(?:in\s+)?(?:{g_pat})[!.]*$", "", s, flags=re.I).strip()
         s = re.sub(r"^Watch\s+How\s+", "", s, flags=re.I).strip()
         s = re.sub(r"\s+Plays\s+Out(?:\s+[A-Za-z]+)*$", "", s, flags=re.I).strip()
         s = re.sub(r"^This\s+(.+?)\s+Scene(?:\s+in\s+.+)?$", r"\1", s, flags=re.I).strip()
-        s = re.sub(r"\s+Goes\s+Sideways(?:\s+in\s+.+)?$", "", s, flags=re.I).strip()
+        s = re.sub(r"\s+Goes\s+(?:COMPLETELY\s+)?Sideways(?:\s+in\s+.+)?$", "", s, flags=re.I).strip()
         s = re.sub(r"\s+Goes$", "", s, flags=re.I).strip()
         s = re.sub(r"\s*\[\s*(?:120FPS|60FPS|4K|1440p|1080p)[^\]]*\]?", " ", s, flags=re.I).strip()
         s = re.sub(r"\s*\(\s*(?:60FPS|120FPS|4K|1440p|1080p)[^)]*\)?", " ", s, flags=re.I).strip()
         s = re.sub(r"\s+\b(?:120FPS|60FPS|4K|1440p|1080p)\b", "", s, flags=re.I).strip()
-    return s.strip(" -:,;|—")
+    return s.strip(" -:,;|—!.")
 
 
 def _sanitize_short_moment_text(raw_moment: str, game_title: str = "") -> str:
@@ -801,6 +804,9 @@ def build_varied_short_copy(
             ("std_08_cat_hook", f"{cat_hook}: {m} ({gm_short}) #Shorts"),
             ("std_09_pipe_clean", f"{m} | {g_mix} #Shorts"),
             ("std_10_zero_cuts", f"Unedited Chaos: {m} — {gm_short} #Shorts"),
+            ("std_11_insane", f"INSANE {m} in {gm_short}! #Shorts"),
+            ("std_12_craziest", f"The Craziest {m} in {gm_short}! #Shorts"),
+            ("std_13_wrong", f"When {m} Goes COMPLETELY Wrong... ({gm_short}) #Shorts"),
         ]
         m_low = m.lower()
         first_word = re.split(r"\s+", m_low.strip(), maxsplit=1)[0] if m_low.strip() else ""
@@ -825,6 +831,9 @@ def build_varied_short_copy(
             and not (st_id == "std_05_sideways" and (has_colon_in_m or starts_gerund or ends_plural_noun or "goes " in m_low or "wrong" in m_low or m_low.endswith("-")))
             and not (st_id == "std_06_wait_turn" and (has_colon_in_m or starts_gerund or "goes " in m_low or "plays" in m_low or "unfold" in m_low or "conclude" in m_low or "scene" in m_low or m_low.startswith(("watch how ", "this "))))
             and not (st_id in ("std_02_game_colon", "std_07_highlight", "std_08_cat_hook", "std_10_zero_cuts") and has_colon_in_m)
+            and not (st_id == "std_11_insane" and (has_colon_in_m or "insane" in m_low or "crazy" in m_low or "craziest" in m_low))
+            and not (st_id == "std_12_craziest" and (has_colon_in_m or starts_gerund or "crazy" in m_low or "craziest" in m_low or "insane" in m_low or m_low.startswith(("the ", "a ", "this "))))
+            and not (st_id == "std_13_wrong" and (has_colon_in_m or starts_gerund or ends_plural_noun or "goes " in m_low or "wrong" in m_low or cat_l not in ("combat", "chase", "funny_death", "gang_hideout", "boss")))
         ] or raw_t_pool
 
     rec_t = list(recent_title_styles or [])[-5:]
