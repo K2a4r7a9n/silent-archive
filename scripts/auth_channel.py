@@ -81,7 +81,7 @@ CHANNEL_AUTH_SPECS = {
         "secret_file": "client_secret_3.json",
         "token_file": "token_mobile_3.json",
         "verifier_file": ".oauth_verifier_mobile_3.txt",
-        "default_port": 8088,
+        "default_port": 8090,
         "require_main_id": False,
     },
     "mobile_secondary": {
@@ -213,6 +213,14 @@ def _verify_and_save_channel_creds(channel_arg: str, spec: dict, creds, auto_cus
                 f"SAFETY LOCK REJECTED '{channel_arg}': You selected 'The Silent Game Archive' ({ch_id}). "
                 f"Please pick the new '{channel_arg}' brand channel instead!"
             )
+
+    existing_cfg = (load_channels_config().get("channels") or {}).get(spec["router_key"]) or {}
+    expected_cid = existing_cfg.get("channel_id")
+    if expected_cid and ch_id != expected_cid:
+        raise RuntimeError(
+            f"SAFETY LOCK REJECTED '{channel_arg}': Authenticated '{ch_title}' ({ch_id}), "
+            f"expected bound '{spec['router_key']}' channel '{existing_cfg.get('name')}' ({expected_cid})."
+        )
 
     tok_path = os.path.join(BASE_DIR, spec["token_file"])
     if not save_oauth_token_atomic(tok_path, creds):
