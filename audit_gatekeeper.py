@@ -409,6 +409,20 @@ class PreflightAuditGatekeeper:
                 f"[CHAPTER ERROR] First chapter must begin at 00:00:00! Current: {first_str}"
             )
 
+        video_dur = float(self.meta.get("duration_sec") or self.meta.get("duration") or 0.0)
+        if video_dur <= 0.0:
+            vpath_c = self.meta.get("video_path") or self.meta.get("video_file") or ""
+            if vpath_c and os.path.exists(vpath_c):
+                try:
+                    probe_d = subprocess.check_output(
+                        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", vpath_c],
+                        text=True,
+                        timeout=10,
+                    ).strip()
+                    video_dur = float(probe_d or 0.0)
+                except Exception:
+                    video_dur = 0.0
+
         prev_sec = -1
         for idx, ch in enumerate(chapters):
             sec = ch.get("timestamp_sec", 0)
@@ -426,6 +440,10 @@ class PreflightAuditGatekeeper:
             if sec <= prev_sec and idx > 0:
                 self.critical_failures.append(
                     f"[CHAPTER TIMESTAMP ERROR] Chapter {idx+1} ({ch.get('timestamp_str')}) is not strictly ascending (previous was {prev_sec}s)!"
+                )
+            if video_dur > 5.0 and sec >= (video_dur - 0.5):
+                self.critical_failures.append(
+                    f"[CHAPTER TIMESTAMP ERROR] Chapter {idx+1} ({ch.get('timestamp_str')} = {sec}s) exceeds video duration ({video_dur:.1f}s)!"
                 )
             prev_sec = sec
 
@@ -576,9 +594,11 @@ class PreflightAuditGatekeeper:
                     pass
 
         # 2. Studio Voice Intro + End-Screen Outro Gate
-        # Enforces authentic live or studio-spliced Outro across ALL episodes (including Live Comms)
-        # and enforces available custom / Series Generic / Channel Generic Intro stitching.
-        if not is_comp and not self.meta.get("youtube_video_id") and not self.meta.get("is_standalone_highlight") and not self.meta.get("is_gateway_cut"):
+        # Disabled by default when ENABLE_STUDIO_VOICE_INTROS_OUTROS=0 so pure gameplay is preserved untouched.
+        studio_voice_enabled = os.environ.get("ENABLE_STUDIO_VOICE_INTROS_OUTROS", "0").strip().lower() in ("1", "true", "yes")
+        if not studio_voice_enabled:
+            self.passed_checks.append("Studio Voice Intro/Outro disabled by channel policy (pure gameplay preserved)")
+        elif not is_comp and not self.meta.get("youtube_video_id") and not self.meta.get("is_standalone_highlight") and not self.meta.get("is_gateway_cut"):
             try:
                 from voice_intro_outro_mixer import resolve_episode_voice_tracks
                 tracks = resolve_episode_voice_tracks(game_title, part_num)

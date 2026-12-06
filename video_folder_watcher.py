@@ -76,6 +76,8 @@ SCHEDULE_FILE = os.path.join(BASE_DIR, "schedule.json")
 
 SILENT_ARCHIVE_CHANNEL_ID = "UCGZKYQYDbCg-xtUVYyShO-A"
 AFK_PLAYLIST_ID = "PLfbXkLd7HSzY"
+ENABLE_STUDIO_VOICE_INTROS_OUTROS = os.environ.get("ENABLE_STUDIO_VOICE_INTROS_OUTROS", "0").strip().lower() in ("1", "true", "yes")
+ENABLE_COLD_OPEN_HOOKS = os.environ.get("ENABLE_COLD_OPEN_HOOKS", "0").strip().lower() in ("1", "true", "yes")
 
 for d in [WATCH_DIR, STAGING_DIR, PROCESSED_BASE, QUEUE_DIR, THUMB_DIR, SOCIAL_DIR, SQ_DIR, VERIFY_DIR, LOGS_DIR]:
     os.makedirs(d, exist_ok=True)
@@ -1751,6 +1753,36 @@ def get_next_part_num(game_title):
         next_p += 1
     return next_p
 
+def _sanitize_monotonic_chapters(raw_chapters, video_duration=None):
+    """Enforces 00:00 start, strictly monotonic ascending timestamps, and `< video_duration - 1.0`."""
+    if not raw_chapters:
+        return []
+    cleaned = []
+    prev_sec = -1
+    max_sec = (float(video_duration) - 1.0) if (video_duration and float(video_duration) > 5.0) else None
+    for idx_mc, ch in enumerate(raw_chapters):
+        ch_str = str(ch or "").strip()
+        m_ts = re.match(r"^(\d{1,2}:\d{2}(?::\d{2})?)\s*[-:]\s*(.+)$", ch_str)
+        if not m_ts:
+            continue
+        ts_p = m_ts.group(1).strip()
+        lbl_p = m_ts.group(2).strip(" -:")
+        parts_ts = [int(p) for p in ts_p.split(":") if p.isdigit()]
+        sec = parts_ts[0] * 3600 + parts_ts[1] * 60 + parts_ts[2] if len(parts_ts) == 3 else (parts_ts[0] * 60 + parts_ts[1] if len(parts_ts) == 2 else None)
+        if sec is None or not lbl_p:
+            continue
+        if max_sec is not None and sec >= max_sec:
+            continue
+        if idx_mc == 0:
+            sec = 0
+            ts_p = "00:00:00" if (video_duration and float(video_duration) >= 3600) else "00:00"
+        elif sec <= prev_sec:
+            continue
+        prev_sec = sec
+        cleaned.append(f"{ts_p} - {lbl_p}")
+    return cleaned
+
+
 def synthesize_dynamic_chapters(duration, game_title, part_num, detected_quest=None, ground_truth=None):
     """
     Constructs high-fidelity, duration-scaled chapters for YouTube long-form videos:
@@ -3089,13 +3121,14 @@ def _process_video_file_impl(video_path):
 
     logger.info(f"🎮 Target Game Series Confirmed: '{game_title}' (Confidence: {confidence:.0%}, Mobile: {is_afk}, Ambiance: {is_ambiance})")
 
-    if is_ambiance:
-        crop_filter_amb = _detect_pillarbox_crop_filter(video_path)
-        if crop_filter_amb:
-            logger.info(f"✂️ [AMBIANCE 16:9 CROP] Removing black pillarbox sidebars from '{filename}' via '{crop_filter_amb}'...")
-            if _apply_pillarbox_crop_inplace(video_path, crop_filter_amb):
+    if not is_afk:
+        crop_filter_pb = _detect_pillarbox_crop_filter(video_path)
+        if crop_filter_pb:
+            crop_tag = "AMBIANCE 16:9 CROP" if is_ambiance else "GAMEPLAY 16:9 CROP"
+            logger.info(f"✂️ [{crop_tag}] Removing black pillarbox sidebars from '{filename}' via '{crop_filter_pb}'...")
+            if _apply_pillarbox_crop_inplace(video_path, crop_filter_pb):
                 stream_info = probe_video_stream(video_path)
-                logger.info(f"✅ [AMBIANCE 16:9 CROP] Cropped '{filename}' -> {stream_info.get('width')}x{stream_info.get('height')} ({stream_info.get('format_badge')})")
+                logger.info(f"✅ [{crop_tag}] Cropped '{filename}' -> {stream_info.get('width')}x{stream_info.get('height')} ({stream_info.get('format_badge')})")
 
     clean_game_dir = game_title.replace(" ", "_").replace(":", "")
     amb_key = ""
@@ -3185,7 +3218,7 @@ def _process_video_file_impl(video_path):
     try:
         from video_editor import smart_trim_and_excise_dead_air
         logger.info(f"✂️ Running Smart Head/Tail Trimmer & Dead-Air Exciser on {filename}...")
-        edit_res = smart_trim_and_excise_dead_air(video_path, is_afk=is_afk, in_place=True, logger=logger, is_ambiance=is_ambiance)
+        edit_res = smart_trim_and_excise_dead_air(video_path, is_afk=is_afk, enable_cold_open=ENABLE_COLD_OPEN_HOOKS, in_place=True, logger=logger, is_ambiance=is_ambiance)
         if edit_res.get("status") == "edited" and edit_res.get("new_duration"):
             stream_info["duration"] = float(edit_res["new_duration"])
     except Exception as ed_err:
@@ -3364,7 +3397,7 @@ def _process_video_file_impl(video_path):
             return "[AFK Stages]"
         return "[Esperia Story]"
 
-    def clean_and_dedupe_chapters(raw_chapters):
+    def clean_and_dedupe_chapters(raw_chapters, video_duration=None):
         if not raw_chapters:
             return []
         cleaned_list = []
@@ -3399,9 +3432,9 @@ def _process_video_file_impl(video_path):
             else:
                 ch_str = f"{ts_part} - {label_part}"
             cleaned_list.append(ch_str)
-        return cleaned_list
+        return _sanitize_monotonic_chapters(cleaned_list, video_duration=video_duration)
 
-    chapters = clean_and_dedupe_chapters(chapters)
+    chapters = clean_and_dedupe_chapters(chapters, video_duration=dur)
 
     def is_clean_readable(text):
         if not text or len(text.strip()) < 3:
@@ -4433,12 +4466,14 @@ def _process_video_file_impl(video_path):
 
     voice_intro_ok = False
     voice_outro_ok = False
-    studio_intro_mode = "ambiance_skip" if is_ambiance else "none"
-    studio_outro_mode = "ambiance_skip" if is_ambiance else "none"
+    studio_intro_mode = "ambiance_skip" if is_ambiance else ("disabled_by_policy" if not ENABLE_STUDIO_VOICE_INTROS_OUTROS else "none")
+    studio_outro_mode = "ambiance_skip" if is_ambiance else ("disabled_by_policy" if not ENABLE_STUDIO_VOICE_INTROS_OUTROS else "none")
     eff_in_vid_intro = False
     eff_in_vid_outro = False
     if is_ambiance:
         logger.info(f"🌅 [AMBIANCE ARCHIVE] Skipping Studio Voice Intro/Outro splice on {dest_filename} to keep soundscape uninterrupted.")
+    elif not ENABLE_STUDIO_VOICE_INTROS_OUTROS:
+        logger.info(f"🎬 [PURE GAMEPLAY POLICY] Studio Voice Intro/Outro splicing disabled for {dest_filename} (ENABLE_STUDIO_VOICE_INTROS_OUTROS=0).")
     else:
         try:
             from voice_intro_outro_mixer import (
@@ -4554,6 +4589,7 @@ def _process_video_file_impl(video_path):
     ch_key_pl = ch_route_pl.get("channel_key", "main")
     ch_brand = get_channel_branding_info(ch_key_pl)
 
+    chapters = _sanitize_monotonic_chapters(chapters, video_duration=stream_info.get("duration")) or chapters
     ch_text = "\n".join(chapters)
     target_playlist_id = ""
     reg_path = os.path.join(BASE_DIR, "channel_playlists.json")
@@ -5184,7 +5220,7 @@ def process_staged_package(pkg_path):
         except Exception as aud_e:
             logger.warning(f"Staged audio mastering note: {aud_e}")
 
-    if not is_comp_pkg and not (pkg.get("voice_intro_mixed") and pkg.get("voice_outro_mixed")):
+    if ENABLE_STUDIO_VOICE_INTROS_OUTROS and not is_comp_pkg and not (pkg.get("voice_intro_mixed") and pkg.get("voice_outro_mixed")):
         try:
             from voice_intro_outro_mixer import (
                 resolve_effective_voice_tracks,
@@ -5322,6 +5358,18 @@ def process_staged_package(pkg_path):
         with open(pkg_path, "w") as f_san:
             json.dump(pkg, f_san, indent=2)
         logger.info(f"🧹 [YOUTUBE METADATA SANITIZER] Normalized title/description ({len(description.encode('utf-8'))} UTF-8 bytes) for {os.path.basename(pkg_path)}")
+
+    is_afk_staged = (pkg.get("target_channel_key") == "mobile") or ("afk" in str(game_title or "").lower())
+    if (not is_afk_staged) and dest_path and os.path.exists(dest_path):
+        try:
+            pb_crop_staged = _detect_pillarbox_crop_filter(dest_path)
+            if pb_crop_staged:
+                logger.info(f"✂️ [PRE-UPLOAD 16:9 CROP] Removing black pillarbox sidebars from queued '{os.path.basename(dest_path)}' via '{pb_crop_staged}'...")
+                if _apply_pillarbox_crop_inplace(dest_path, pb_crop_staged):
+                    st_after_crop = probe_video_stream(dest_path)
+                    logger.info(f"✅ [PRE-UPLOAD 16:9 CROP] Cropped '{os.path.basename(dest_path)}' -> {st_after_crop.get('width')}x{st_after_crop.get('height')}")
+        except Exception as pb_st_e:
+            logger.warning(f"Pre-upload pillarbox crop notice for {filename}: {pb_st_e}")
 
     # 8. Pre-Flight Gatekeeper Audit
     auditor = PreflightAuditGatekeeper(pkg, base_dir=BASE_DIR)
@@ -6744,6 +6792,38 @@ def get_file_chronological_time(filepath):
     except Exception:
         return 0
 
+def _has_quarantined_earlier_split(filename: str):
+    """Blocks SPLIT_PT{N} if any earlier split PT<{N} of the same recording sits in quarantine."""
+    m_sp = re.match(r"^(.+?)(?:_SPLIT)?_PT(\d+)\b", str(filename or ""), re.IGNORECASE)
+    if not m_sp:
+        return None
+    raw_stem = m_sp.group(1).strip()
+    cur_pt = int(m_sp.group(2))
+    if cur_pt <= 1:
+        return None
+    m_rec_dt = re.search(r"(\d{4}-\d{2}-\d{2}[ _]\d{2}-\d{2}-\d{2})", raw_stem)
+    rec_key = re.sub(r"[^a-z0-9]", "", m_rec_dt.group(1).lower()) if m_rec_dt else re.sub(r"[^a-z0-9]", "", raw_stem.lower())
+    for q_sub in ("needs_game_id", "failed_processing"):
+        q_dir = os.path.join(BASE_DIR, "quarantine", q_sub)
+        if not os.path.isdir(q_dir):
+            continue
+        for qf in os.listdir(q_dir):
+            if qf.startswith(".") or not qf.lower().endswith((".mp4", ".mov", ".mkv", ".m4v", ".webm")):
+                continue
+            m_q = re.match(r"^(.+?)(?:_SPLIT)?_PT(\d+)\b", qf, re.IGNORECASE)
+            if not m_q:
+                continue
+            q_pt = int(m_q.group(2))
+            if q_pt >= cur_pt:
+                continue
+            q_stem = m_q.group(1).strip()
+            mq_dt = re.search(r"(\d{4}-\d{2}-\d{2}[ _]\d{2}-\d{2}-\d{2})", q_stem)
+            q_key = re.sub(r"[^a-z0-9]", "", mq_dt.group(1).lower()) if mq_dt else re.sub(r"[^a-z0-9]", "", q_stem.lower())
+            if q_key and q_key == rec_key:
+                return f"quarantine/{q_sub}/{qf}"
+    return None
+
+
 def get_file_chronological_key(filename):
     filepath = os.path.join(WATCH_DIR, filename)
     ts = get_file_chronological_time(filepath)
@@ -7906,7 +7986,7 @@ def run_watcher_loop():
                         logger.warning(f"TikTok viewer comment check notice: {tt_err}")
 
             # 0a-4. Every ~60 seconds (6 ticks), sync Voice Recordings & prune completed intro scripts
-            if loop_tick % 6 == 1:
+            if ENABLE_STUDIO_VOICE_INTROS_OUTROS and loop_tick % 6 == 1:
                 try:
                     from voice_intro_outro_mixer import auto_ingest_new_voice_memo_files, sync_pending_intro_scripts
                     new_takes = auto_ingest_new_voice_memo_files()
@@ -8292,6 +8372,10 @@ def run_watcher_loop():
             # Filter out any candidate whose series-lane day (or an earlier day in the same lane) is still incomplete
             ready_candidates = []
             for filename in stable_candidates:
+                blocked_by = _has_quarantined_earlier_split(filename)
+                if blocked_by:
+                    logger.warning(f"⏸️ [SPLIT ORDER GUARD] Holding '{filename}' because earlier split '{blocked_by}' is in quarantine.")
+                    continue
                 filepath = os.path.join(WATCH_DIR, filename)
                 is_mob_cand = filename.lower().startswith("screenrecording_") or "afk" in filename.lower()
                 is_pri_cand = (_ingest_priority_key(filename)[0] == 0)
@@ -8326,6 +8410,8 @@ def run_watcher_loop():
                                 file_size_history[ch_p] = (os.path.getsize(ch_p), 2)
                         ready_candidates = []
                         for f_a in all_after:
+                            if _has_quarantined_earlier_split(f_a):
+                                continue
                             p_a = os.path.join(WATCH_DIR, f_a)
                             is_mob_a = f_a.lower().startswith("screenrecording_") or "afk" in f_a.lower()
                             is_pri_a = (_ingest_priority_key(f_a)[0] == 0)

@@ -1508,7 +1508,11 @@ def shift_chapters_and_vtt(
             shifted.append(f"{_fmt_mmss(new_ts)} - {rest}")
 
     if outro_appended_sec > 0.5 and outro_start_sec is not None:
-        outro_ts = _fmt_mmss(float(outro_start_sec))
+        safe_outro_sec = max(0.0, float(outro_start_sec))
+        # Clamp strictly below video EOF so integer rounding never places Outro >= duration
+        if outro_appended_sec >= 2.0:
+            safe_outro_sec = max(0.0, min(safe_outro_sec, safe_outro_sec + float(outro_appended_sec) - 2.0))
+        outro_ts = _fmt_mmss(int(safe_outro_sec))
         if not any("[Outro]:" in ln for ln in shifted):
             shifted.append(f"{outro_ts} - [Outro]: End Screen & Next Episode")
 

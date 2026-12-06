@@ -1645,7 +1645,7 @@ def detect_ambiance_recording(video_path: str, game_title: str = "") -> dict:
         return {"is_ambiance": False, "reason": "error_fallback", "median_corr": 0.0, "static_ratio": 0.0, "duration_sec": round(dur, 1)}
 
 
-def smart_trim_and_excise_dead_air(video_path, is_afk=False, check_mid_freezes=True, min_freeze_sec=25.0, enable_cold_open=True, in_place=True, logger=None, is_ambiance: bool = False):
+def smart_trim_and_excise_dead_air(video_path, is_afk=False, check_mid_freezes=True, min_freeze_sec=25.0, enable_cold_open=False, in_place=True, logger=None, is_ambiance: bool = False):
     """
     Executes lossless head/tail trimming, mid-video dead-air excision, battle death/retry loop
     excision, and 5-Second Climax Cold-Open Teaser Hook prepending (`-c copy`) while preserving all QuickTime

@@ -532,6 +532,7 @@ def trim_extended_menu_dead_air(
         "display settings", "save game", "load game", "searching for a match",
         "searching for match", "waiting for players", "connecting to online",
         "fetching online profile", "loading level", "host migration",
+        "photo studio", "retry checkpoint", "restart mission", "quit mission",
     )
     universal_menu_terms = tuple(NON_COMBAT_MENU_OCR_TERMS) + (
         "create a class", "edit custom class", "custom class", "select underbarrel", "select barrel",
@@ -567,50 +568,61 @@ def trim_extended_menu_dead_air(
             w_start = float(i * step)
             w_end = float((i + 1) * step)
             t_s = i * step + 2
-            if t_s < 18 or t_s > total_dur - 18:
-                return (i, w_start, w_end, None)
-            if has_live_comms and sp_prof and overlaps_speech(w_start, w_end, sp_prof, pad=2.5):
-                return (i, w_start, w_end, None)
+            if t_s < 12 or t_s > total_dur - 12:
+                return (i, w_start, w_end, None, False)
+            speech_ov = bool(has_live_comms and sp_prof and overlaps_speech(w_start, w_end, sp_prof, pad=2.5))
             img_p = os.path.join(tmp_dir, f"m_{t_s}.jpg")
             subprocess.run(
                 ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", str(t_s), "-i", video_path,
                  "-frames:v", "1", "-q:v", "4", "-vf", "scale=640:-1", "-pix_fmt", "yuvj420p", "-update", "1", img_p],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
             )
-            return (i, w_start, w_end, img_p if os.path.exists(img_p) else None)
+            return (i, w_start, w_end, img_p if os.path.exists(img_p) else None, speech_ov)
 
         with ThreadPoolExecutor(max_workers=8) as ex:
             grabbed = list(ex.map(_grab_step, range(num_steps)))
 
-        # Compute sequential low-res MAD first (milliseconds) to identify static pauses + select OCR checkpoints
+        # Compute sequential low-res MAD first (full frame + left UI panel) to catch pauses even with animated blur backgrounds
         small_frames = {}
         mads = {}
+        left_mads = {}
+        speech_flags = {}
         prev_idx = None
         prev_small = None
-        for i, w_start, w_end, img_p in grabbed:
+        prev_left = None
+        for i, w_start, w_end, img_p, speech_ov in grabbed:
+            speech_flags[i] = speech_ov
             if not img_p:
                 prev_idx = None
                 prev_small = None
+                prev_left = None
                 continue
             try:
                 with Image.open(img_p) as im:
-                    sm = im.convert("L").resize((96, 54))
+                    iw, ih = im.size
+                    gray_im = im.convert("L")
+                    sm = gray_im.resize((96, 54))
+                    left_sm = gray_im.crop((int(iw * 0.04), int(ih * 0.08), int(iw * 0.28), int(ih * 0.88))).resize((48, 54))
                 small_frames[i] = sm
                 if prev_small is not None and prev_idx == i - 1:
                     mads[i] = ImageStat.Stat(ImageChops.difference(sm, prev_small)).mean[0]
+                    left_mads[i] = ImageStat.Stat(ImageChops.difference(left_sm, prev_left)).mean[0]
                 else:
                     mads[i] = 10.0
+                    left_mads[i] = 10.0
                 prev_small = sm
+                prev_left = left_sm
                 prev_idx = i
             except Exception:
                 prev_small = None
+                prev_left = None
                 prev_idx = None
 
         ocr_targets = []
-        for i, w_start, w_end, img_p in grabbed:
+        for i, w_start, w_end, img_p, _speech_ov in grabbed:
             if not img_p:
                 continue
-            if (i % 2 == 0) or (mads.get(i, 10.0) < 4.5):
+            if (i % 2 == 0) or (mads.get(i, 10.0) < 4.5) or (left_mads.get(i, 10.0) < 1.5):
                 ocr_targets.append((i, img_p))
 
         ocr_map = {}
@@ -633,7 +645,7 @@ def trim_extended_menu_dead_air(
             detect_boss_health_bar = None
 
         step_kinds = []
-        for i, w_start, w_end, img_p in grabbed:
+        for i, w_start, w_end, img_p, speech_ov in grabbed:
             if not img_p:
                 step_kinds.append((w_start, w_end, None))
                 continue
@@ -644,12 +656,14 @@ def trim_extended_menu_dead_air(
 
             kind = None
             if not has_guard:
-                if any(p in ocr_low for p in pause_break_terms) or (re.search(r"\bpaused\b", ocr_low) is not None):
+                is_pause_ocr = any(p in ocr_low for p in pause_break_terms) or (re.search(r"\bpaused\b", ocr_low) is not None)
+                if is_pause_ocr or (left_mads.get(i, 10.0) < 1.0 and i in left_mads and is_pause_ocr):
                     kind = "cut"
-                elif mads.get(i, 10.0) < 0.85 and i in mads:
-                    kind = "cut"
-                elif any(m in ocr_low for m in universal_menu_terms):
-                    kind = "fast25" if mode == "fastforward" else "cut"
+                elif not speech_ov:
+                    if mads.get(i, 10.0) < 0.85 and i in mads:
+                        kind = "cut"
+                    elif any(m in ocr_low for m in universal_menu_terms):
+                        kind = "fast25" if mode == "fastforward" else "cut"
             step_kinds.append((w_start, w_end, kind))
 
         # Group contiguous intervals by kind ("cut" vs "fast25")

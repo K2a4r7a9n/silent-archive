@@ -1,33 +1,40 @@
-# Silent Game Archive — Weekly Channel Growth Brief
-_Generated: 2026-11-27T14:55:43 UTC_
+# Silent Archive Network — Weekly 3-Channel Growth Brief
+_Generated: 2026-12-05T17:09:11 UTC_
 
-## 1. Core Channel Scorecard
-- **Total Views:** 30,076
-- **Subscribers:** 26 (**0.86 subs / 1,000 views**)
-- **Watch Time (Analytics v2):** 265.2 hrs | **Channel Avg Retention:** 6.23%
-- **30-Second Hold Proxy (Long-Form Sample):** 40.5%
-- **Peak NY Release Hours (Ranked):** 13:00 ET, 17:00 ET, 21:00 ET, 09:00 ET
+## 1. Core Channel Scorecard (Main)
+- **Total Views:** 32,462
+- **Subscribers:** 28 (**0.86 subs / 1,000 views**)
+- **Watch Time (Analytics v2):** 286.1 hrs | **Channel Avg Retention:** 6.26%
+- **30-Second Hold Proxy (Long-Form Sample):** 25.2%
+- **Peak NY Release Hours (Ranked):** 13:00 ET, 17:00 ET, 09:00 ET, 21:00 ET
+
+### 3-Channel Network Snapshot
+| Channel | Handle | Videos | Views | Subscribers |
+|---|---|---:|---:|---:|
+| The Silent Game Archive | @thesilentgamearchive | 561 | 32,462 | 28 |
+| The Silent Mobile Archive | @thesilentmobilearchive | 1 | 0 | 0 |
+| The Silent Ambience Archive | @thesilentambiencearchive | 0 | 0 | 0 |
 
 ## 2. Top Watch-Time Episodes
-1. **Nurigo Mall: Securing Drone Motherboard in 4K 🔥 | CoD: MW4 DMZ #Shorts** — 62.0 mins watched | AVD 0.98m (164.46%)
-2. **Midcopse Deserter Camp Sword Fight in 4K 🔥 | The Witcher 3 #Shorts** — 50.0 mins watched | AVD 0.27m (47.19%)
-3. **Clicky Islands - Part 1: First Island Camp, Cargo Ship & Settlement | 1080p 60FPS No Commentary** — 39.0 mins watched | AVD 2.98m (9.56%)
-4. **Clicky Islands - Barrel Workshop & Watchtowers (Part 3) | 1080p 60FPS No Commentary** — 38.0 mins watched | AVD 4.85m (12.77%)
-5. **PlinkIdle - Stage 8-2 & Rank 8 Breakthrough (Part 13) | 1080p 60FPS No Commentary** — 35.0 mins watched | AVD 2.07m (9.87%)
+1. **Shred Dead - Full Game Movie (Parts 1-7): Rookie Squad to Prestige II | 4K 60FPS No Commentary** — 313.0 mins watched | AVD 10.38m (1.83%)
+2. **Call of Duty: MW4 - Shipment Kill Confirmed & Gunfight (Part 19 • Prestige 1) | 1440p Live Comms** — 179.0 mins watched | AVD 3.72m (10.42%)
+3. **Clicky Islands - Barrel Workshop & Watchtowers (Part 3) | 1080p 60FPS No Commentary** — 77.0 mins watched | AVD 8.53m (22.46%)
+4. **AFK Journey - Part 90: Safekeeping Plan (NOV 19) | Native Mobile 120FPS No Commentary** — 70.0 mins watched | AVD 70.15m (100.01%)
+5. **Grand Theft Auto VI - Mysterious Tree & Forest Shootout (Part 7) | 1440p 60FPS Live Comms** — 66.0 mins watched | AVD 6.58m (17.53%)
 
 ## 3. Highest Velocity Releases (Views/Day)
-1. **Jason Goes Ashore Alone | Grand Theft Auto VI #Shorts** — 127.63 views/day (82 total)
-2. **Cheongun Village: Infiltrating multi-story structure in 4K 🔥 | CoD: MW4 DMZ #Shorts** — 59.11 views/day (54 total)
-3. **Midcopse Deserter Camp Sword Fight in 4K 🔥 | The Witcher 3 #Shorts** — 22.32 views/day (489 total)
-4. **King Croaker Elite Challenge (1.31T Damage Clear) (NOV 10) ⚡ | AFK Journey #Shorts** — 20.68 views/day (143 total)
-5. **Season Phantimal Stage 602-604 Rush (NOV 2) ⚡ | AFK Journey #Shorts** — 20.38 views/day (39 total)
+1. **Operation Critical Extraction in 4K 🔥 | CoD: MW4 DMZ #Shorts** — 73.77 views/day (148 total)
+2. **Jason Walking Out on Waterfront Deck | Grand Theft Auto VI #Shorts** — 73.18 views/day (127 total)
+3. **Inflation: Shipment: Intense Cash Defense Firefight in 4K 🔥 | CoD: MW4 MP #Shorts** — 46.72 views/day (47 total)
+4. **This Waterway Ambush Begins Scene in GTA VI #Shorts** — 41.68 views/day (114 total)
+5. **GTA VI Highlight: Lucia's Necklace #Shorts** — 29.18 views/day (109 total)
 
 ## 4. Studio Execution Backlog
-- Unapplied End-Screen Blueprints: `210`
-- Unlinked Shorts Related Videos: `82`
-- Unpinned Channel Comments: `435`
-- Pending Community Polls: `10`
+- Unapplied End-Screen Blueprints: `5`
+- Unlinked Shorts Related Videos: `10`
+- Unpinned Channel Comments: `430`
+- Pending Community Polls: `9`
 
 ## 5. Closed-Loop Pipeline Feedback Active
-- Prioritized Winner Series (Shorts Scheduler): Call of Duty: Modern Warfare 4 DMZ, AFK Journey, The Witcher 3: Wild Hunt, Call of Duty: Modern Warfare 4, Clicky Islands
+- Prioritized Winner Series (Shorts Scheduler): Call of Duty: Modern Warfare 4 DMZ, AFK Journey, PlinkIdle, Shred Dead, Call of Duty: Modern Warfare 4 Multiplayer
 - Adaptive Publish Peak Lead Hour: `13:00 America/New_York`

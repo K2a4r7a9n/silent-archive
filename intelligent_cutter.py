@@ -75,16 +75,21 @@ def format_timestamp_mmss(sec: float) -> str:
 
 def _parse_chapter_intervals(chapters: Optional[List[str]], duration_sec: float) -> List[dict]:
     parsed = []
-    for raw in chapters or []:
+    prev_sec = -1.0
+    for idx_c, raw in enumerate(chapters or []):
         s_raw = str(raw or "").strip()
         if " - " not in s_raw:
             continue
-        ts_p, label_p = s_p = s_raw.split(" - ", 1)
+        ts_p, label_p = s_raw.split(" - ", 1)
         sec = parse_timestamp_sec(ts_p)
         if sec is None or sec >= duration_sec:
             continue
-        parsed.append({"start": max(0.0, sec), "label": label_p.strip(), "raw": s_raw})
-    parsed.sort(key=lambda x: x["start"])
+        sec_clean = max(0.0, float(sec))
+        # Drop non-monotonic out-of-order chapters (e.g. a broken mid-video 00:00) in input order
+        if idx_c > 0 and sec_clean <= prev_sec:
+            continue
+        prev_sec = sec_clean
+        parsed.append({"start": sec_clean, "label": label_p.strip(), "raw": s_raw})
     if not parsed:
         return [{"start": 0.0, "end": float(duration_sec), "label": "Full Episode", "raw": "00:00 - Full Episode"}]
 

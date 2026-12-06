@@ -1910,6 +1910,70 @@ def run_all_invariant_checks() -> int:
         if "@thesilentmobilearchive" not in tt_cap or "@thesilentgamearchive" in tt_cap:
             fail(f"tiktok_publisher caption for Mobile did not route handle cleanly: {tt_cap}")
 
+        # Pure-gameplay, monotonic-chapter, pause-menu, pillarbox & split-order invariants
+        if vfw_mod.ENABLE_STUDIO_VOICE_INTROS_OUTROS or vfw_mod.ENABLE_COLD_OPEN_HOOKS:
+            fail("ENABLE_STUDIO_VOICE_INTROS_OUTROS and ENABLE_COLD_OPEN_HOOKS must default to False!")
+        if inspect.signature(ve_mod.smart_trim_and_excise_dead_air).parameters["enable_cold_open"].default is not False:
+            fail("smart_trim_and_excise_dead_air must default enable_cold_open=False!")
+
+        san_c = vfw_mod._sanitize_monotonic_chapters(
+            [
+                "00:00 - Opening Scene",
+                "12:00 - Container Yard",
+                "00:00 - Broken Mid Video Reset",
+                "25:00 - Final Chase",
+                "32:10 - Past End Chapter",
+            ],
+            video_duration=1929.6,
+        )
+        if san_c != ["00:00 - Opening Scene", "12:00 - Container Yard", "25:00 - Final Chase"]:
+            fail(f"_sanitize_monotonic_chapters failed to drop non-monotonic / over-duration chapters: {san_c}")
+
+        import intelligent_cutter as ic_chk
+        ivs_c = ic_chk._parse_chapter_intervals(
+            ["00:00 - Gunshop", "20:09 - Container Yard", "00:00 - Steal Vehicles for Moses", "25:26 - Delivery"],
+            1659.0,
+        )
+        if any(iv["label"] == "Steal Vehicles for Moses" and iv["start"] == 0.0 for iv in ivs_c):
+            fail(f"_parse_chapter_intervals allowed broken 00:00 chapter to overwrite 0.0 interval: {ivs_c}")
+
+        from audit_gatekeeper import PreflightAuditGatekeeper as _PAGK
+        _gk_dur = _PAGK(
+            {
+                "game_title": "Grand Theft Auto VI",
+                "title": "Test Ep — Grand Theft Auto VI (Part 1) | 1440p 60FPS Live Comms",
+                "chapters": ["00:00 - Intro Scene", "32:10 - [Outro]: End Screen"],
+                "duration_sec": 1929.6,
+            },
+            base_dir=BASE_DIR,
+        )
+        _gk_dur.audit_chapter_markers()
+        if not any("exceeds video duration" in f for f in _gk_dur.critical_failures):
+            fail(f"audit_gatekeeper.audit_chapter_markers failed to reject over-duration chapter: {_gk_dur.critical_failures}")
+
+        ame_src = open(os.path.join(BASE_DIR, "afk_mission_extractor.py"), encoding="utf-8").read()
+        if "NEVER output 00:00" not in ame_src or "monotonic_lines" not in ame_src:
+            fail("afk_mission_extractor.py missing batch-2+ NEVER output 00:00 / monotonic_lines guard!")
+
+        import tempfile as _tf_sp
+        orig_vfw_base = vfw_mod.BASE_DIR
+        with _tf_sp.TemporaryDirectory() as _td_sp:
+            try:
+                vfw_mod.BASE_DIR = _td_sp
+                _qd = os.path.join(_td_sp, "quarantine", "needs_game_id")
+                os.makedirs(_qd, exist_ok=True)
+                open(os.path.join(_qd, "2026-12-03 13-28-24_SPLIT_PT1.mp4"), "w").close()
+                if not vfw_mod._has_quarantined_earlier_split("2026-12-03 13-28-24_SPLIT_PT2.mp4"):
+                    fail("_has_quarantined_earlier_split failed to hold PT2 while PT1 was quarantined!")
+            finally:
+                vfw_mod.BASE_DIR = orig_vfw_base
+
+        if "[PRE-UPLOAD 16:9 CROP]" not in w_src or "GAMEPLAY 16:9 CROP" not in w_src or "-map_metadata" not in w_src:
+            fail("video_folder_watcher.py missing universal ingest/pre-upload pillarbox crop or -map_metadata preservation!")
+        viom_src = open(os.path.join(BASE_DIR, "voice_intro_outro_mixer.py"), encoding="utf-8").read()
+        if "photo studio" not in viom_src or "retry checkpoint" not in viom_src:
+            fail("voice_intro_outro_mixer.py missing GTA VI pause-menu detection terms (photo studio / retry checkpoint)!")
+
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Channel Router, Story-Aware Intelligent Cutter, Thumbnail Showdown & Peak-First Shorts")
 
     print("\n" + "=" * 68)

@@ -322,17 +322,14 @@ def extract_afk_mission_chapters(video_path, part_num, temp_dir=None, game_title
         f"{mode_specific_rules}"
     )
     start_ts_lbl = "00:00:00" if use_hours else "00:00"
-    prompt_header_tail = (
-        "Output ONLY valid JSON in this exact schema (no markdown backticks):\n"
-        "{\"chapters\": [{\"timestamp\": \"MM:SS\", \"mode\": \"...\", \"level_or_stage\": \"...\", "
-        "\"challenge_or_boss\": \"...\", \"status\": \"Completed|Victory|Active\", "
-        "\"chapter_label\": \"Clean Specific Mission, World Event, Mode Switch, or Unlockable Title\"}]}\n"
-        "Strict Rules:\n"
-        f"1. Output chapters DYNAMICALLY ONLY where a meaningful new mission, mode, world event, unlockable/collectible, or scene transition begins — skip redundant middle frames of the same ongoing drive, store menu, or hangout. Always include the opening {start_ts_lbl} chapter.\n"
-        f"2. If timestamp {start_ts_lbl} starts this episode, use timestamp {start_ts_lbl}.\n"
-        f"3. NEVER output 'N/A', 'Video Start', 'Battle Begin', 'Battle Ended', 'Rewards Screen', 'Loading Screen', {free_roam_ban}or the word 'walkthrough'.\n"
-        "4. Group generic Settings / Options menus cleanly ONLY if meaningful, EXCEPT when redeeming codes or reading Mail / Patch Notes / Alliance / Guild / League Updates.\n"
-    )
+
+    def _parse_chap_sec_local(ts_str_val: str):
+        parts_ts = [int(p) for p in re.findall(r"\d+", str(ts_str_val or ""))]
+        if len(parts_ts) == 3:
+            return parts_ts[0] * 3600 + parts_ts[1] * 60 + parts_ts[2]
+        if len(parts_ts) == 2:
+            return parts_ts[0] * 60 + parts_ts[1]
+        return None
 
     raw_text = ""
     if client and extracted:
@@ -347,6 +344,25 @@ def extract_afk_mission_chapters(video_path, part_num, temp_dir=None, game_title
             if b_start > 0:
                 time.sleep(2.5)
             batch_frames = extracted[b_start:b_start + batch_size]
+            b_first_t = float(batch_frames[0][0]) if batch_frames else 0.0
+            b_last_t = float(batch_frames[-1][0]) if batch_frames else duration
+            if b_start == 0:
+                opening_rule = f"1. Output chapters DYNAMICALLY ONLY where a meaningful new mission, mode, world event, unlockable/collectible, or scene transition begins — skip redundant middle frames of the same ongoing drive, store menu, or hangout. Always include the opening {start_ts_lbl} chapter.\n2. If timestamp {start_ts_lbl} starts this episode, use timestamp {start_ts_lbl}.\n"
+            else:
+                opening_rule = (
+                    f"1. Output chapters DYNAMICALLY ONLY where a meaningful new mission, mode, world event, unlockable/collectible, or scene transition begins — skip redundant middle frames of the same ongoing drive, store menu, or hangout.\n"
+                    f"2. This batch covers timestamps {batch_frames[0][1]} through {batch_frames[-1][1]}. NEVER output 00:00 or 00:00:00; every chapter timestamp MUST fall within {batch_frames[0][1]}..{batch_frames[-1][1]} in strictly ascending order.\n"
+                )
+            prompt_header_tail = (
+                "Output ONLY valid JSON in this exact schema (no markdown backticks):\n"
+                "{\"chapters\": [{\"timestamp\": \"MM:SS\", \"mode\": \"...\", \"level_or_stage\": \"...\", "
+                "\"challenge_or_boss\": \"...\", \"status\": \"Completed|Victory|Active\", "
+                "\"chapter_label\": \"Clean Specific Mission, World Event, Mode Switch, or Unlockable Title\"}]}\n"
+                "Strict Rules:\n"
+                f"{opening_rule}"
+                f"3. NEVER output 'N/A', 'Video Start', 'Battle Begin', 'Battle Ended', 'Rewards Screen', 'Loading Screen', {free_roam_ban}or the word 'walkthrough'.\n"
+                "4. Group generic Settings / Options menus cleanly ONLY if meaningful, EXCEPT when redeeming codes or reading Mail / Patch Notes / Alliance / Guild / League Updates.\n"
+            )
             batch_digest_block = ""
             if transcript_segments and batch_frames:
                 b_t0 = float(batch_frames[0][0]) - 60.0
@@ -411,8 +427,19 @@ def extract_afk_mission_chapters(video_path, part_num, temp_dir=None, game_title
                                 except Exception:
                                     parsed_rows = None
                             if isinstance(parsed_rows, list) and parsed_rows:
+                                batch_prev_sec = int(b_first_t) - 1 if b_start > 0 else -1
                                 for r_i, row in enumerate(parsed_rows):
                                     ts_r = str(row.get("timestamp") or (batch_frames[r_i][1] if r_i < len(batch_frames) else "")).strip()
+                                    ts_sec = _parse_chap_sec_local(ts_r)
+                                    if b_start > 0 and (ts_sec is None or ts_sec < (b_first_t - 15.0) or ts_sec > (b_last_t + 30.0) or ts_sec <= batch_prev_sec):
+                                        fallback_frame = batch_frames[min(r_i, len(batch_frames) - 1)]
+                                        cand_s = int(fallback_frame[0])
+                                        if cand_s <= batch_prev_sec:
+                                            continue
+                                        ts_sec = cand_s
+                                        ts_r = fallback_frame[1]
+                                    if ts_sec is not None:
+                                        batch_prev_sec = ts_sec
                                     lbl_r = str(row.get("chapter_label") or "").strip()
                                     if not lbl_r:
                                         m_r = str(row.get("mode") or "").strip()
@@ -426,7 +453,18 @@ def extract_afk_mission_chapters(video_path, part_num, temp_dir=None, game_title
                                 print(f"Successfully extracted structured batch {b_start//batch_size + 1} for {game_title} with {model_name}!")
                                 break
                             elif re.search(r"^\d{1,2}:\d{2}", txt_r, re.M):
-                                all_batch_lines.extend([ln.strip() for ln in txt_r.splitlines() if ln.strip()])
+                                raw_batch_txt_lines = []
+                                for ln in txt_r.splitlines():
+                                    ln_s = ln.strip()
+                                    if not ln_s:
+                                        continue
+                                    m_raw_ts = re.match(r"^(\d{1,2}:\d{2}(?::\d{2})?)\s*[-:]\s*(.+)$", ln_s)
+                                    if b_start > 0 and m_raw_ts:
+                                        s_raw_val = _parse_chap_sec_local(m_raw_ts.group(1))
+                                        if s_raw_val is None or s_raw_val < (b_first_t - 15.0) or s_raw_val > (b_last_t + 30.0):
+                                            continue
+                                    raw_batch_txt_lines.append(ln_s)
+                                all_batch_lines.extend(raw_batch_txt_lines)
                                 batch_parsed_ok = True
                                 break
                     except GeminiBudgetExceeded as b_exc:
@@ -634,6 +672,20 @@ def extract_afk_mission_chapters(video_path, part_num, temp_dir=None, game_title
     if lines:
         first_parts = lines[0].split(" - ", 1)
         lines[0] = f"{start_ts} - {first_parts[1] if len(first_parts[1:2]) else 'Story Quest & Opening'}"
+        monotonic_lines = [lines[0]]
+        prev_mono_sec = 0
+        for ln in lines[1:]:
+            ts_m = ln.split(" - ", 1)[0]
+            ts_sec_val = _parse_chap_sec_local(ts_m)
+            if ts_sec_val is None:
+                continue
+            if ts_sec_val <= prev_mono_sec:
+                continue
+            if duration > 5.0 and ts_sec_val >= (duration - 1.0):
+                continue
+            prev_mono_sec = ts_sec_val
+            monotonic_lines.append(ln)
+        lines = monotonic_lines
 
     if created_temp_dir and os.path.exists(temp_dir):
         try:
