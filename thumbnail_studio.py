@@ -3118,8 +3118,8 @@ def _render_local_collector_poster(raw_keyframe_path, metadata, variant="A", is_
     # Soft feathered top-left atmospheric scrim behind typography (no flat box, no bottom-right blob)
     scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     sdraw = ImageDraw.Draw(scrim)
-    sdraw.ellipse([-140, -90, 1280, 235], fill=(6, 8, 14, 195))
-    scrim = scrim.filter(ImageFilter.GaussianBlur(38))
+    sdraw.ellipse([-140, -90, 1340, 260], fill=(6, 8, 14, 240))
+    scrim = scrim.filter(ImageFilter.GaussianBlur(32))
     canvas = Image.alpha_composite(canvas, scrim)
 
     # Subtle duration-pill scrim ONLY when bottom-right corner is bright (> 165)
@@ -3169,23 +3169,60 @@ def _render_local_collector_poster(raw_keyframe_path, metadata, variant="A", is_
     else:
         part_line = f"PART {p_int}  •  {hero_text}"
 
-    serif_path = CINZEL_FONT if os.path.exists(CINZEL_FONT) else BEBAS_FONT
-    title_font = ImageFont.truetype(serif_path, 86)
-    tx, ty = 62, 50
-    tdraw = ImageDraw.Draw(canvas)
-    sub_size = 38
-    sub_font = ImageFont.truetype(serif_path, sub_size)
-    while tdraw.textlength(part_line, font=sub_font) > 1250 and sub_size > 28:
-        sub_size -= 2
-        sub_font = ImageFont.truetype(serif_path, sub_size)
+    is_fantasy_fb = any(
+        k in g_low_fb
+        for k in ("witcher", "crimson", "afk", "expedition", "elden", "skyrim", "baldur", "zelda", "fantasy")
+    )
+    if is_fantasy_fb and os.path.exists(CINZEL_FONT):
+        title_font = ImageFont.truetype(CINZEL_FONT, 86)
+        try:
+            title_font.set_variation_by_name("Black")
+        except Exception:
+            pass
+        tx, ty = 62, 54
+        tdraw = ImageDraw.Draw(canvas)
+        sub_size = 38
+        sub_font = ImageFont.truetype(CINZEL_FONT, sub_size)
+        try:
+            sub_font.set_variation_by_name("Bold")
+        except Exception:
+            pass
+        while tdraw.textlength(part_line, font=sub_font) > 1250 and sub_size > 28:
+            sub_size -= 2
+            sub_font = ImageFont.truetype(CINZEL_FONT, sub_size)
+            try:
+                sub_font.set_variation_by_name("Bold")
+            except Exception:
+                pass
+        for dx, dy in [(-2, 2), (2, 2), (0, 4), (4, 4)]:
+            tdraw.text((tx + dx, ty + dy), display_game, font=title_font, fill=(6, 8, 12, 235))
+            tdraw.text((tx + dx, ty + 94 + dy), part_line, font=sub_font, fill=(6, 8, 12, 235))
+        ivory = (244, 241, 234, 255)
+        tdraw.text((tx, ty), display_game, font=title_font, fill=ivory)
+        tdraw.text((tx, ty + 94), part_line, font=sub_font, fill=ivory)
+    else:
+        cond_path = BEBAS_FONT if os.path.exists(BEBAS_FONT) else (CINZEL_FONT if os.path.exists(CINZEL_FONT) else BEBAS_FONT)
+        title_font = ImageFont.truetype(cond_path, 86)
+        tx, ty = 62, 54
+        tdraw = ImageDraw.Draw(canvas)
+        sub_size = 38
+        sub_font = ImageFont.truetype(cond_path, sub_size)
+        while tdraw.textlength(part_line, font=sub_font) > 1200 and sub_size > 26:
+            sub_size -= 2
+            sub_font = ImageFont.truetype(cond_path, sub_size)
 
-    for dx, dy in [(-2, 2), (2, 2), (0, 4), (4, 4)]:
-        tdraw.text((tx + dx, ty + dy), display_game, font=title_font, fill=(6, 8, 12, 235))
-        tdraw.text((tx + dx, ty + 96 + dy), part_line, font=sub_font, fill=(6, 8, 12, 235))
+        def _draw_tracked_fb(x_start, y_start, text_str, fnt_obj, fill_col, tracking=4):
+            cx_pos = x_start
+            for ch in text_str:
+                tdraw.text((cx_pos, y_start), ch, font=fnt_obj, fill=fill_col)
+                cx_pos += tdraw.textlength(ch, font=fnt_obj) + tracking
 
-    ivory = (244, 241, 234, 255)
-    tdraw.text((tx, ty), display_game, font=title_font, fill=ivory)
-    tdraw.text((tx, ty + 96), part_line, font=sub_font, fill=ivory)
+        for dx, dy in [(-2, 2), (2, 2), (0, 4), (4, 4)]:
+            _draw_tracked_fb(tx + dx, ty + dy, display_game, title_font, (6, 8, 12, 240))
+            tdraw.text((tx + dx, ty + 90 + dy), part_line, font=sub_font, fill=(6, 8, 12, 240))
+        ivory = (244, 241, 234, 255)
+        _draw_tracked_fb(tx, ty, display_game, title_font, ivory)
+        tdraw.text((tx, ty + 90), part_line, font=sub_font, fill=ivory)
 
     return canvas.convert("RGB").filter(ImageFilter.UnsharpMask(radius=1.1, percent=106, threshold=2))
 
