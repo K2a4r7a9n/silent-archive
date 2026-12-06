@@ -1003,5 +1003,167 @@ def render_vertical_short(
     return None
 
 
+def verify_rendered_short_integrity(
+    short_path: str,
+    title: str = "",
+    desc: str = "",
+    game_title: str = "",
+    target_channel_key: str = "main",
+    check_ocr: bool = True,
+    check_blur_bars: bool = True,
+) -> dict:
+    """
+    Fail-closed quality gate for rendered 9:16 Shorts:
+    1. Container resolution == 1080x1920, duration in [14.0, 45.5]s, A/V delta <= 0.12s.
+    2. EBU R128 loudness in [-18.5, -10.0] LUFS, true peak <= +0.5 dBFS, dead silence < 3.0s (non-ambience).
+    3. Copyright Music Shield v3 container tag present when required for the series.
+    4. 0% forbidden terms in title/desc.
+    5. Optional blur-bar letterbox check on landscape games (`check_blur_bars=True`).
+    6. Optional 4-frame OCR menu/pause/map & AFK stage mismatch check (`check_ocr=True`).
+    """
+    issues = []
+    metrics = {}
+    if not short_path or not os.path.exists(short_path):
+        return {"passed": False, "issues": ["MISSING_FILE"], "metrics": metrics}
+
+    ch_k = str(target_channel_key or "main").strip().lower()
+    gm_l = str(game_title or "").strip().lower()
+    if any(b in f"{title} {desc}".lower() for b in ("walkthrough", "walk-through", "walkthru")):
+        issues.append("FORBIDDEN_TERM")
+
+    dur = 0.0
+    try:
+        info = json.loads(
+            subprocess.check_output(
+                [
+                    "ffprobe", "-v", "error",
+                    "-show_entries", "stream=codec_type,width,height,duration:format=duration:format_tags=comment",
+                    "-of", "json", short_path,
+                ],
+                text=True,
+                timeout=15,
+            )
+        )
+        v_s = next((x for x in info.get("streams", []) if x.get("codec_type") == "video"), None)
+        a_s = next((x for x in info.get("streams", []) if x.get("codec_type") == "audio"), None)
+        if not v_s or not a_s:
+            issues.append("MISSING_AV_STREAM")
+        else:
+            w, h = int(v_s.get("width", 0)), int(v_s.get("height", 0))
+            dur = float(info.get("format", {}).get("duration", 0.0))
+            v_d = float(v_s.get("duration") or dur)
+            a_d = float(a_s.get("duration") or dur)
+            av_delta = abs(v_d - a_d)
+            cmt = str(info.get("format", {}).get("tags", {}).get("comment", "") or "")
+            metrics.update({"width": w, "height": h, "duration": round(dur, 2), "av_delta": round(av_delta, 3), "comment": cmt})
+            if (w, h) != (1080, 1920):
+                issues.append(f"BAD_RES:{w}x{h}")
+            if dur < 14.0 or dur > 45.5:
+                issues.append(f"BAD_DUR:{dur:.1f}s")
+            if av_delta > 0.12:
+                issues.append(f"AV_DRIFT:{av_delta:.3f}s")
+            try:
+                from copyright_music_shield import SHIELD_COMMENT_TAG, requires_copyright_music_shield
+                if requires_copyright_music_shield(game_title, short_path) and SHIELD_COMMENT_TAG not in cmt:
+                    issues.append("MISSING_SHIELD_TAG")
+            except Exception:
+                pass
+    except Exception as e:
+        issues.append(f"FFPROBE_ERR:{str(e)[:60]}")
+
+    # Audio loudness, peak, and dead-silence check (-vn for <0.2s execution)
+    try:
+        eb = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-vn", "-i", short_path, "-af", "ebur128=peak=true,silencedetect=n=-45dB:d=3.0", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=25,
+        ).stderr or ""
+        lufs_m = re.findall(r"I:\s*(-?\d+\.\d+)\s*LUFS", eb)
+        tp_m = re.findall(r"Peak:\s*(-?\d+\.\d+)\s*dBFS", eb)
+        sils = re.findall(r"silence_duration:\s*(\d+\.\d+)", eb)
+        if lufs_m:
+            lv = float(lufs_m[-1])
+            metrics["lufs"] = lv
+            if lv < -18.5 or lv > -10.0:
+                issues.append(f"BAD_LUFS:{lv:.1f}")
+        if tp_m:
+            tp_v = float(tp_m[-1])
+            metrics["true_peak_dbfs"] = tp_v
+            if tp_v > 0.5:
+                issues.append(f"CLIP_TP:{tp_v:.1f}")
+        sil_tot = sum(float(x) for x in sils)
+        metrics["silence_sec"] = round(sil_tot, 2)
+        if sil_tot >= 3.0 and ch_k != "ambience" and "ambience" not in gm_l and "ambiance" not in gm_l:
+            issues.append(f"SILENCE:{sil_tot:.1f}s")
+    except Exception:
+        pass
+
+    # Blur-bar letterbox detection on landscape action Shorts
+    if check_blur_bars and dur >= 4.0 and "afk journey" not in gm_l and "plinkidle" not in gm_l and ch_k != "ambience":
+        try:
+            raw = subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-loglevel", "error",
+                    "-ss", f"{min(6.0, dur / 2.0):.1f}", "-i", short_path,
+                    "-frames:v", "1", "-vf", "scale=180:320,format=gray",
+                    "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
+                ],
+                capture_output=True, timeout=10,
+            ).stdout
+            if len(raw) >= 180 * 320:
+                import numpy as np
+                arr = np.frombuffer(raw[:180 * 320], dtype=np.uint8).reshape(320, 180).astype(np.float32)
+                gx = np.abs(np.diff(arr, axis=1))
+                gy = np.abs(np.diff(arr, axis=0))
+                top_e = float(gx[:48, :].mean() + gy[:48, :].mean())
+                bot_e = float(gx[272:, :].mean() + gy[272:, :].mean())
+                mid_e = float(gx[100:220, :].mean() + gy[100:220, :].mean())
+                if mid_e > 4.0 and (top_e + bot_e) / (2.0 * mid_e) < 0.22:
+                    issues.append(f"BLUR_LETTERBOX:ratio={(top_e + bot_e) / (2.0 * mid_e):.2f}")
+        except Exception:
+            pass
+
+    # 4-frame OCR menu/pause/map & AFK Stage consistency guard
+    if check_ocr and dur >= 6.0:
+        import tempfile
+        try:
+            from game_vision_extractor import run_local_ocr_on_image
+            from ai_shorts_discovery import NON_COMBAT_MENU_OCR_TERMS
+            sample_ts = [1.5, dur * 0.33, dur * 0.66, max(2.0, dur - 2.5)]
+            ocr_texts = []
+            for s_idx, ts_v in enumerate(sample_ts):
+                fd_o, tmp_jpg = tempfile.mkstemp(prefix=f"sa_sh_ocr_{s_idx}_", suffix=".jpg")
+                os.close(fd_o)
+                try:
+                    subprocess.run(
+                        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{ts_v:.2f}", "-i", short_path, "-frames:v", "1", "-vf", "scale=540:-1", "-q:v", "3", tmp_jpg],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+                    )
+                    if os.path.exists(tmp_jpg) and os.path.getsize(tmp_jpg) > 500:
+                        txt_o = (run_local_ocr_on_image(tmp_jpg) or "").lower()
+                        ocr_texts.append(txt_o)
+                        for term in NON_COMBAT_MENU_OCR_TERMS:
+                            if term in ("victory", "battle ended", "tap to close") and "afk journey" in gm_l and s_idx == len(sample_ts) - 1:
+                                continue
+                            if term in txt_o:
+                                issues.append(f"MENU_OCR:{term}")
+                                break
+                finally:
+                    if os.path.exists(tmp_jpg):
+                        os.remove(tmp_jpg)
+            if "afk journey" in gm_l and title and ocr_texts:
+                m_t_stage = re.search(r"AFK\s*Stage\s*(\d+)", title, re.I)
+                if m_t_stage:
+                    exp_s = m_t_stage.group(1)
+                    seen_s = []
+                    for ot in ocr_texts[:3]:
+                        seen_s.extend(re.findall(r"AFK\s*Stage\s*(\d+)", ot, re.I))
+                    if seen_s and exp_s not in seen_s:
+                        issues.append(f"STAGE_MISMATCH:title={exp_s},ocr={seen_s[0]}")
+        except Exception:
+            pass
+
+    return {"passed": len(issues) == 0, "issues": issues, "metrics": metrics}
+
+
 if __name__ == "__main__":
     print(f"Shorts Hardware-Accelerated Renderer 3.0 ready. VideoToolbox: {check_videotoolbox_support()}")

@@ -6452,12 +6452,11 @@ def upload_pending_shorts_from_queue(max_uploads=2):
         if not os.path.exists(f_path):
             continue
 
-        # Pre-Upload Short Quality Gatekeeper (Motion, OCR Popup Check, Forbidden Terms, & -14.0 LUFS Normalization)
+        # Pre-Upload Short Quality Gatekeeper (Metadata-Preserving Audio Norm + Integrity/OCR Gate + Hardlink Sync)
         try:
-            from PIL import ImageChops, ImageStat
-            # 1. Ensure -14.0 LUFS audio normalization before upload
+            from shorts_renderer import verify_rendered_short_integrity
             res_eb = subprocess.run(
-                ["ffmpeg", "-hide_banner", "-nostats", "-i", f_path, "-af", "ebur128=framelog=verbose", "-f", "null", "-"],
+                ["ffmpeg", "-hide_banner", "-nostats", "-vn", "-i", f_path, "-af", "ebur128=framelog=verbose", "-f", "null", "-"],
                 capture_output=True, text=True
             )
             m_i = re.findall(r"I:\s*(-?[0-9.]+)\s*LUFS", res_eb.stderr)
@@ -6467,44 +6466,37 @@ def upload_pending_shorts_from_queue(max_uploads=2):
                 tmp_norm = f_path + ".norm_tmp.mp4"
                 rc_n = subprocess.run([
                     "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", f_path,
-                    "-c:v", "copy",
+                    "-c:v", "copy", "-map_metadata", "0",
                     "-af", f"aresample=48000,highpass=f=35,volume={lin_gain_db:.2f}dB,alimiter=limit=0.891:attack=5:release=50:level=disabled",
                     "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", tmp_norm
                 ])
                 if rc_n.returncode == 0 and os.path.exists(tmp_norm) and os.path.getsize(tmp_norm) > 100000:
+                    old_ino = os.stat(f_path).st_ino
                     os.replace(tmp_norm, f_path)
+                    # Keep any APFS upcoming/ hardlink pointing to the updated audio-normalized file
+                    for up_mp4 in glob.glob(os.path.join(SOCIAL_DIR, "upcoming", "**", "video_short_9x16.mp4"), recursive=True):
+                        try:
+                            if os.stat(up_mp4).st_ino == old_ino:
+                                tmp_ln = up_mp4 + ".ln"
+                                os.link(f_path, tmp_ln)
+                                os.replace(tmp_ln, up_mp4)
+                        except Exception:
+                            pass
                     logger.info(f"🎚️ [SHORT PRE-UPLOAD GATE] Linear-mastered {os.path.basename(f_path)} ({lufs_val:.1f} LUFS, gain={lin_gain_db:+.2f} dB -> -14.2 LUFS)")
 
-            # 2. Check motion & system popups across sampled frames
-            tmp_frames = []
-            has_popup = False
-            for ts_p in (4, 14, 24):
-                ip = os.path.join("/tmp", f"sa_pre_short_{os.getpid()}_{ts_p}.jpg")
-                subprocess.run(
-                    ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", str(ts_p), "-i", f_path, "-frames:v", "1", "-vf", "scale=360:-1", ip],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
-                if os.path.exists(ip):
-                    tmp_frames.append(ip)
-                    sc_info = score_keyframe_aesthetic(ip)
-                    if "System popup" in str(sc_info.get("reason", "")):
-                        has_popup = True
-            motion_v = 10.0
-            if len(tmp_frames) >= 2:
-                diffs = []
-                for idx_f in range(len(tmp_frames) - 1):
-                    with Image.open(tmp_frames[idx_f]) as im1, Image.open(tmp_frames[idx_f + 1]) as im2:
-                        g1, g2 = im1.convert("L").resize((64, 114)), im2.convert("L").resize((64, 114))
-                        diffs.append(ImageStat.Stat(ImageChops.difference(g1, g2)).mean[0])
-                motion_v = sum(diffs) / len(diffs)
-            for ip in tmp_frames:
-                try:
-                    os.remove(ip)
-                except Exception:
-                    pass
-            if motion_v < 1.5 or has_popup:
-                logger.error(f"🛑 [SHORT GATEKEEPER BLOCKED] Quarantining Short '{item.get('file')}' (motion={motion_v:.2f}, popup={has_popup})")
+            sh_chk = verify_rendered_short_integrity(
+                f_path,
+                title=item.get("title", ""),
+                desc=item.get("desc", ""),
+                game_title=item.get("game", ""),
+                target_channel_key=item.get("target_channel_key", "main"),
+                check_ocr=True,
+                check_blur_bars=False,
+            )
+            if not sh_chk.get("passed"):
+                logger.error(f"🛑 [SHORT GATEKEEPER BLOCKED] Quarantining Short '{item.get('file')}' (issues={sh_chk.get('issues')})")
                 item["status"] = "quarantined_failed_audit"
+                item["audit_issues"] = sh_chk.get("issues", [])
                 with open(shorts_sched_file, "w") as sf:
                     json.dump(data, sf, indent=2)
                 continue

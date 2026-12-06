@@ -328,6 +328,33 @@ class PreflightAuditGatekeeper:
             else:
                 self.passed_checks.append(f"Video stream verified: {w}x{h} @ {round(fps, 2)}fps, {duration:.1f}s")
 
+            # A/V sync drift check
+            if v_stream and a_stream:
+                try:
+                    vd = float(v_stream.get("duration") or duration or 0)
+                    ad = float(a_stream.get("duration") or duration or 0)
+                    if vd > 0 and ad > 0 and abs(vd - ad) > 0.25:
+                        self.critical_failures.append(f"[AV SYNC DRIFT] Video/Audio duration mismatch ({abs(vd - ad):.2f}s > 0.25s).")
+                except Exception:
+                    pass
+
+            # 4K title claim truth check (never label <2000p landscape footage as 4K)
+            title_chk = self.meta.get("title", "")
+            if v_stream and w > h and re.search(r"\b4k\b", title_chk, re.I) and h < 2000 and w < 3800:
+                self.critical_failures.append(f"[RESOLUTION CLAIM MISMATCH] Title claims 4K but footage is {w}x{h}!")
+
+            # Uncropped 3440x1440 OBS pillarbox check
+            if v_stream and w == 3440 and h == 1440 and duration > 12.0:
+                try:
+                    cd_out = subprocess.run(
+                        ["ffmpeg", "-hide_banner", "-ss", str(min(30, int(duration // 2))), "-t", "1", "-i", video_path, "-vf", "cropdetect=24:16:0", "-f", "null", "-"],
+                        capture_output=True, text=True, timeout=10,
+                    ).stderr or ""
+                    if "crop=2560:1440:" in cd_out or "crop=2544:1440:" in cd_out:
+                        self.critical_failures.append("[PILLARBOX 3440x1440 UNCROPPED] Landscape capture still has black sidebars — must crop to 2560x1440!")
+                except Exception:
+                    pass
+
             # Corrupt / Pitch-Black Stream Sentinel Probe
             if v_stream and duration > 10.0:
                 try:

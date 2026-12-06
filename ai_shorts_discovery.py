@@ -845,6 +845,21 @@ def discover_best_short_moment(video_path, game_title, part_num, chapters=None):
     return result
 
 
+def _quarantine_failed_short(short_path: str, issues: list):
+    """Moves a failed-gate rendered Short safely into `quarantine/failed_shorts/`."""
+    if not short_path or not os.path.exists(short_path):
+        return
+    try:
+        import shutil
+        qdir = os.path.join(BASE_DIR, "quarantine", "failed_shorts")
+        os.makedirs(qdir, exist_ok=True)
+        dst = os.path.join(qdir, os.path.basename(short_path))
+        shutil.move(short_path, dst)
+        print(f"🛑 [SHORT GATEKEEPER] Quarantined {os.path.basename(short_path)} -> {dst} (issues={issues})")
+    except Exception:
+        pass
+
+
 def render_ai_discovered_short(video_path, game_title, part_num, output_dir=None, custom_hook=None, quality_badge=None, chapters=None):
     """
     Combines AI combat discovery & window continuity verification with hardware-accelerated
@@ -901,6 +916,17 @@ def render_ai_discovered_short(video_path, game_title, part_num, output_dir=None
         if post_verified_title and post_verified_title != moment["moment_title"]:
             print(f"🔒 [POST-RENDER OCR LOCK] Updated Short title '{moment['moment_title']}' -> '{post_verified_title}' to match rendered frames!")
             moment["moment_title"] = post_verified_title
+        from shorts_renderer import verify_rendered_short_integrity
+        s_chk = verify_rendered_short_integrity(
+            output_path,
+            title=moment["moment_title"],
+            game_title=game_title,
+            check_ocr=True,
+            check_blur_bars=True,
+        )
+        if not s_chk.get("passed"):
+            _quarantine_failed_short(output_path, s_chk.get("issues", []))
+            return None
         sz_mb = os.path.getsize(output_path) / (1024 * 1024)
         print(f"✅ [SUCCESS] AI Short v4.0 created: {output_path} ({sz_mb:.2f} MB) | Verified Title: '{moment['moment_title']}'")
         moment["output_file"] = output_path
@@ -1289,6 +1315,17 @@ def render_multiple_ai_discovered_shorts(
             out_p, video_path, game_title, st_s, moment.get("moment_title", "Highlight"), parsed_chapters=None
         )
         verified_t = _clean_short_moment_label(verified_t or moment.get("moment_title", "Highlight"))
+        from shorts_renderer import verify_rendered_short_integrity
+        s_chk_a = verify_rendered_short_integrity(
+            out_p,
+            title=verified_t,
+            game_title=game_title,
+            check_ocr=True,
+            check_blur_bars=True,
+        )
+        if not s_chk_a.get("passed"):
+            _quarantine_failed_short(out_p, s_chk_a.get("issues", []))
+            return []
         return [{
             "start_sec": st_s,
             "end_sec": en_s,
@@ -1438,6 +1475,17 @@ def render_multiple_ai_discovered_shorts(
             verified_t = _clean_short_moment_label(verified_t or sec_title) or sec_title
             if verified_t.lower() in existing_titles:
                 verified_t = sec_title
+            from shorts_renderer import verify_rendered_short_integrity
+            s_chk_b = verify_rendered_short_integrity(
+                out_p,
+                title=verified_t,
+                game_title=game_title,
+                check_ocr=True,
+                check_blur_bars=True,
+            )
+            if not s_chk_b.get("passed"):
+                _quarantine_failed_short(out_p, s_chk_b.get("issues", []))
+                continue
             used_timestamps.append(int(ref_start))
             if not cand["is_ai"]:
                 visual_extras_used += 1

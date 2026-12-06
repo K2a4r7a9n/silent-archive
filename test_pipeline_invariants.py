@@ -2058,6 +2058,39 @@ def run_all_invariant_checks() -> int:
         if "jason & lucia" not in asd_mod.NON_COMBAT_MENU_OCR_TERMS or "cardio workout" not in asd_mod.NON_COMBAT_MENU_OCR_TERMS:
             fail("ai_shorts_discovery.NON_COMBAT_MENU_OCR_TERMS missing GTA VI pause map / cardio workout terms!")
 
+        # Pipeline Fail-Closed Hardening Invariants (Shorts integrity gate, metadata preservation, Gatekeeper 4K/AV/pillarbox checks)
+        if not callable(getattr(shorts_renderer, "verify_rendered_short_integrity", None)):
+            fail("shorts_renderer.verify_rendered_short_integrity missing!")
+        sample_v2_short = os.path.join(BASE_DIR, "social_media_packages", "shorts", "short_Grand_Theft_Auto_VI_Part_55_972s_994s.mp4")
+        if os.path.exists(sample_v2_short):
+            vr = shorts_renderer.verify_rendered_short_integrity(
+                sample_v2_short,
+                title="Insane Muscle Car Escape",
+                game_title="Grand Theft Auto VI",
+                check_ocr=True,
+                check_blur_bars=True,
+            )
+            if not vr.get("passed"):
+                fail(f"verify_rendered_short_integrity failed on clean full-bleed Short: {vr}")
+        bad_stage = shorts_renderer.verify_rendered_short_integrity(
+            sample_v2_short if os.path.exists(sample_v2_short) else __file__,
+            title="Walkthrough Bad Short",
+            game_title="Grand Theft Auto VI",
+            check_ocr=False,
+            check_blur_bars=False,
+        )
+        if "FORBIDDEN_TERM" not in bad_stage.get("issues", []):
+            fail(f"verify_rendered_short_integrity failed to catch FORBIDDEN_TERM: {bad_stage}")
+
+        up_sh_src2 = inspect.getsource(vfw_mod.upload_pending_shorts_from_queue)
+        if '"-map_metadata"' not in up_sh_src2 or "verify_rendered_short_integrity" not in up_sh_src2:
+            fail("upload_pending_shorts_from_queue missing -map_metadata preservation or verify_rendered_short_integrity gate!")
+
+        ag_src2 = open(os.path.join(BASE_DIR, "audit_gatekeeper.py"), encoding="utf-8").read()
+        for req_gk in ("[AV SYNC DRIFT]", "[RESOLUTION CLAIM MISMATCH]", "[PILLARBOX 3440x1440 UNCROPPED]"):
+            if req_gk not in ag_src2:
+                fail(f"audit_gatekeeper.py missing hardening check '{req_gk}'!")
+
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Channel Router, Story-Aware Intelligent Cutter, Thumbnail Showdown & Peak-First Shorts")
 
     print("\n" + "=" * 68)
