@@ -56,6 +56,8 @@ NON_COMBAT_MENU_OCR_TERMS = [
     "gallop", "canter", "dismount", "horse stamina", "call horse",
     "please enter a redeem code", "redeem code", "basic rewards",
     "main menu", "upgrade inventory", "show stats",
+    "jason & lucia", "brief", "progress", "waypoint", "cardio workout",
+    "photo studio", "retry checkpoint", "restart mission", "quit mission",
 ]
 
 ACTIVE_COMBAT_OCR_TERMS = [
@@ -867,6 +869,7 @@ def render_ai_discovered_short(video_path, game_title, part_num, output_dir=None
         output_dir=output_dir,
         mode="auto",
         custom_hook=custom_hook or moment.get("moment_title"),
+        quality_badge=quality_badge,
         crop_focus=moment.get("crop_focus", "center"),
         segments=segments
     )
@@ -925,6 +928,8 @@ SHORT_FILLER_IGNORE_KEYWORDS = (
     "cheaper police", "sitting on", "idle", "waiting around",
     "walking outside", "strolling", "window shopping", "driving casually",
     "parking", "phone call recap", "ambiance", "ambience",
+    "summoning personal vehicle", "water cooler", "intermission",
+    "checking map", "auto shop locations",
 )
 
 DYNAMIC_SHORT_CATEGORIES = (
@@ -1274,6 +1279,7 @@ def render_multiple_ai_discovered_shorts(
             output_dir=output_dir,
             mode="auto",
             custom_hook=moment.get("moment_title"),
+            quality_badge=quality_badge,
             crop_focus=moment.get("crop_focus", "center"),
             segments=moment.get("segments"),
         )
@@ -1421,6 +1427,7 @@ def render_multiple_ai_discovered_shorts(
             output_dir=output_dir,
             mode="auto",
             custom_hook=sec_title,
+            quality_badge=quality_badge,
             crop_focus=cand.get("crop_focus", "center"),
             segments=None,
         )

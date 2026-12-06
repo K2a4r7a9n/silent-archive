@@ -2047,6 +2047,17 @@ def run_all_invariant_checks() -> int:
         if not callable(getattr(_ac_mod, "resolve_secret_path_for_channel", None)):
             fail("scripts/auth_channel.py missing resolve_secret_path_for_channel!")
 
+        # Shorts full-bleed 9:16 crop, accurate CTA, disabled fragmented captions & map OCR rejection invariants
+        fc_1440 = shorts_renderer._build_visual_filter_chain(is_portrait=False, is_hdr=False, src_w=2560, src_h=1440)
+        if "scale=1080:1920" not in fc_1440 or "boxblur=" in fc_1440:
+            fail(f"Landscape Shorts filter chain did not enforce full-bleed 9:16 crop without blur bars: {fc_1440}")
+        if inspect.signature(shorts_renderer.render_vertical_short).parameters["enable_live_comms_captions"].default is not False:
+            fail("shorts_renderer.render_vertical_short must default enable_live_comms_captions=False!")
+        if "SUBSCRIBE FOR MORE 1440P GAMEPLAY" not in open(os.path.join(BASE_DIR, "shorts_renderer.py"), encoding="utf-8").read():
+            fail("shorts_renderer.py missing dynamic 'SUBSCRIBE FOR MORE 1440P GAMEPLAY' CTA!")
+        if "jason & lucia" not in asd_mod.NON_COMBAT_MENU_OCR_TERMS or "cardio workout" not in asd_mod.NON_COMBAT_MENU_OCR_TERMS:
+            fail("ai_shorts_discovery.NON_COMBAT_MENU_OCR_TERMS missing GTA VI pause map / cardio workout terms!")
+
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Channel Router, Story-Aware Intelligent Cutter, Thumbnail Showdown & Peak-First Shorts")
 
     print("\n" + "=" * 68)

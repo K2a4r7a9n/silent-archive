@@ -172,27 +172,21 @@ def _build_visual_filter_chain(is_portrait, is_hdr, crop_focus="center", custom_
             f"[bg_{tag}][fg_{tag}]overlay=(W-w)/2:max(0\\,(H-h)/2-24),setsar=1,format=yuv420p"
         )
     elif aspect_wh > 2.0:
-        # Ultrawide landscape (e.g. 3440x1440 21:9): trim outer peripheral wings to crisp 16:9
-        # around crop_focus so foreground gameplay is +35% taller on mobile Shorts without losing HUD/subtitles.
+        # Ultrawide landscape (e.g. 3440x1440 21:9): center to 16:9 then full-bleed 9:16 vertical action crop.
         cf_low = str(crop_focus or "center").strip().lower()
         x_expr = "(iw-ow)*0.25" if cf_low == "left" else ("(iw-ow)*0.75" if cf_low == "right" else "(iw-ow)/2")
         return (
-            f"[{input_label}]split=2[bg_in_{tag}][fg_in_{tag}];"
-            f"[bg_in_{tag}]scale=1080:1920:force_original_aspect_ratio=increase:flags=fast_bilinear,"
-            f"crop=1080:1920,boxblur=28:6,eq=brightness=-0.18:saturation=0.85[bg_{tag}];"
-            f"[fg_in_{tag}]crop=trunc(ih*16/9/2)*2:ih:{x_expr}:0,scale=1080:-2:flags=lanczos,{color_grade}[fg_{tag}];"
-            f"[bg_{tag}][fg_{tag}]overlay=(W-w)/2:max(0\\,(H-h)/2-36),setsar=1,format=yuv420p"
+            f"[{input_label}]crop=trunc(ih*16/9/2)*2:ih:(iw-ow)/2:0,"
+            f"crop=trunc(ih*9/16/2)*2:ih:{x_expr}:0,"
+            f"scale=1080:1920:flags=lanczos,{color_grade},setsar=1,format=yuv420p"
         )
     else:
-        # Standard 16:9 / 16:10 Widescreen PC/Console footage:
-        # Fit 100% horizontal width (1080px) with zero left/right crop so subtitles, minimap, and HUD
-        # remain 100% visible, centered over a rich blurred 1080x1920 motion backdrop
+        # Standard 16:9 / 16:10 Widescreen PC/Console footage: full-bleed 9:16 vertical action crop.
+        cf_low = str(crop_focus or "center").strip().lower()
+        x_expr = "(iw-ow)*0.25" if cf_low == "left" else ("(iw-ow)*0.75" if cf_low == "right" else "(iw-ow)/2")
         return (
-            f"[{input_label}]split=2[bg_in_{tag}][fg_in_{tag}];"
-            f"[bg_in_{tag}]scale=1080:1920:force_original_aspect_ratio=increase:flags=fast_bilinear,"
-            f"crop=1080:1920,boxblur=28:6,eq=brightness=-0.18:saturation=0.85[bg_{tag}];"
-            f"[fg_in_{tag}]scale=1080:-2:flags=lanczos,{color_grade}[fg_{tag}];"
-            f"[bg_{tag}][fg_{tag}]overlay=(W-w)/2:max(0\\,(H-h)/2-36),setsar=1,format=yuv420p"
+            f"[{input_label}]crop=trunc(ih*9/16/2)*2:ih:{x_expr}:0,"
+            f"scale=1080:1920:flags=lanczos,{color_grade},setsar=1,format=yuv420p"
         )
 
 
@@ -352,7 +346,7 @@ def render_short_end_cta_png(
     out_png_path: str,
     game_title: str = "",
     cta_line1: str = "",
-    cta_line2: str = "SUBSCRIBE FOR MORE 4K GAMEPLAY",
+    cta_line2: str = "SUBSCRIBE FOR MORE 60FPS GAMEPLAY",
     width: int = 1080,
     height: int = 200,
 ):
@@ -633,7 +627,7 @@ def render_vertical_short(
     segments=None,
     hook_overlay_text=None,
     enable_hook_overlay=True,
-    enable_live_comms_captions=True,
+    enable_live_comms_captions=False,
     enable_end_cta=True,
 ):
     """
@@ -751,7 +745,7 @@ def render_vertical_short(
             except Exception:
                 hook_png_path = None
 
-    if has_live_comms and enable_live_comms_captions:
+    if has_live_comms and (enable_live_comms_captions or os.environ.get("ENABLE_SHORT_WHISPER_CAPTIONS", "0") == "1"):
         try:
             cues = extract_short_whisper_caption_cues(video_path, norm_segs, max_words_per_cue=4, max_cues=16)
             for c_idx, (c_st, c_en, c_txt) in enumerate(cues):
@@ -768,7 +762,16 @@ def render_vertical_short(
         try:
             fd_cta, tmp_cta = tempfile.mkstemp(prefix="sa_short_cta_", suffix=".png")
             os.close(fd_cta)
-            if render_short_end_cta_png(tmp_cta, game_title=game_title):
+            qb_low = str(quality_badge or "").lower()
+            if "afk journey" in (game_title or "").lower() or is_portrait:
+                cta_l2 = "SUBSCRIBE FOR MORE 120FPS GAMEPLAY"
+            elif "1440p" in qb_low or (1200 <= int(h or 0) < 2000):
+                cta_l2 = "SUBSCRIBE FOR MORE 1440P GAMEPLAY"
+            elif "4k" in qb_low or int(h or 0) >= 2000:
+                cta_l2 = "SUBSCRIBE FOR MORE 4K GAMEPLAY"
+            else:
+                cta_l2 = "SUBSCRIBE FOR MORE 60FPS GAMEPLAY"
+            if render_short_end_cta_png(tmp_cta, game_title=game_title, cta_line2=cta_l2):
                 end_cta_png_path = tmp_cta
             elif os.path.exists(tmp_cta):
                 os.remove(tmp_cta)
