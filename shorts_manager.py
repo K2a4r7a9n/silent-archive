@@ -619,6 +619,7 @@ _DEGRADED_MOMENTS = {
 _STYLE_PREFIX_STRIP_RE = re.compile(
     r"^(?:Unedited Chaos|Pure Chaos|Zero Cuts|Watch How|What Happens Seconds Into|Arena Focus|"
     r"Combat Highlight|High-Speed Pursuit|Boss Clash|Unfiltered Moment|Story Turn|"
+    r"Rare Ride|Rare Weapon|Hideout Raid|Instant Karma|Hidden Secret|"
     r"Street Encounter|World Encounter|Gameplay Highlight|GTA VI Highlight|The Witcher 3 Highlight|"
     r"CoD: MW4(?: MP| DMZ)? Highlight|AFK Journey Highlight|Clicky Islands Highlight|PlinkIdle Highlight|"
     r"Grand Theft Auto VI Highlight|Clean Victory)\s*[:—-]\s*",
@@ -737,7 +738,12 @@ def build_varied_short_copy(
         "combat": "Combat Highlight",
         "chase": "High-Speed Pursuit",
         "boss": "Boss Clash",
+        "unique_car": "Rare Ride",
+        "unique_weapon": "Rare Weapon",
+        "gang_hideout": "Hideout Raid",
+        "funny_death": "Instant Karma",
         "funny_npc": "Unfiltered Moment",
+        "secret_easter_egg": "Hidden Secret",
         "story_twist": "Story Turn",
         "side_activity": "Street Encounter",
         "world_event": "World Encounter",

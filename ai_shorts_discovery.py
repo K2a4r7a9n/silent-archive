@@ -643,7 +643,10 @@ def discover_best_short_moment(video_path, game_title, part_num, chapters=None):
         "exfil", "stronghold", "bunker", "raid", "breach", "sabotage", "killstreak",
         "hardpoint", "domination", "drop zone", "kill confirmed", "ambush", "general kang",
         "chase", "police", "shootout", "robbery", "heist", "world event", "seaplane",
-        "speedboat", "brawl", "commotion", "crash", "storm", "tiger", "gator"
+        "speedboat", "brawl", "commotion", "crash", "storm", "tiger", "gator",
+        "unique car", "rare car", "supercar", "custom car", "muscle car", "drift", "stunt",
+        "unique weapon", "rare weapon", "gunshop", "gang hideout", "hideout", "cartel",
+        "turf war", "compound", "funny death", "wasted", "ragdoll", "easter egg", "secret location"
     ]
     ignore_keywords = [
         "loading", "no specific", "upgrade the", "lumbermill", "refinery",
@@ -925,7 +928,18 @@ SHORT_FILLER_IGNORE_KEYWORDS = (
 )
 
 DYNAMIC_SHORT_CATEGORIES = (
-    "combat", "chase", "boss", "funny_npc", "world_event", "story_twist", "side_activity"
+    "combat",
+    "chase",
+    "boss",
+    "unique_car",
+    "unique_weapon",
+    "gang_hideout",
+    "funny_death",
+    "funny_npc",
+    "secret_easter_egg",
+    "world_event",
+    "story_twist",
+    "side_activity",
 )
 
 
@@ -1021,9 +1035,10 @@ def discover_dynamic_short_candidates(
         f"- If this episode is slow/chill and only has 0-1 true scroll-stopper moments, return ONLY 0-1.\n"
         f"- If an episode is genuinely loaded with 7, 8, or more distinct 8+/10 viral moments, return ALL of them.\n"
         f"- STRICT RUBRIC (1-10):\n"
-        f"  * 9-10: Jaw-dropping viral scroll-stopper (major shootout/heist climax, insane police escape, wild unhinged NPC chaos, boss takedown, huge story shock).\n"
+        f"  * 9-10: Jaw-dropping viral scroll-stopper (major shootout/heist climax, insane police escape, gang hideout raid/compound clearout, rare/unique car stunt/theft, unique/legendary weapon showcase or execution, hilarious single-player open-world ragdoll/instant-karma death, hidden easter egg discovery, boss takedown, wild unhinged NPC chaos).\n"
         f"  * 8: Strong standalone 18–30s highlight that hooks a cold viewer in seconds 0–2 with curiosity or shock and drives clicks to the full episode.\n"
-        f"  * 1-7: Ordinary gameplay, casual errands, normal conversations, routine driving, walking around, shopping/barber/wardrobe/workout/social-media browsing/menu screens — STRICTLY REJECT (DO NOT INCLUDE).\n"
+        f"  * 1-7: Ordinary gameplay, casual errands, normal conversations, routine driving, multiplayer killcam/respawn screens, walking around, shopping/barber/wardrobe/workout/social-media browsing/menu screens — STRICTLY REJECT (DO NOT INCLUDE).\n"
+        f"- CATEGORY TARGETS: Use 'unique_car' for rare/exotic/custom vehicle finds, steals, or stunts; 'unique_weapon' for rare/custom weapons & gunplay; 'gang_hideout' for cartel/gang compound raids; 'funny_death' for hilarious open-world wipeouts/ragdoll fails/instant-karma moments (distinct from FPS multiplayer killcams); 'secret_easter_egg' for hidden spots/easter eggs; 'funny_npc' for weird unhinged NPC chaos.\n"
         f"- Every selected clip MUST start at least 120 seconds apart from every other selected clip and satisfy 20 <= start_sec <= {max(25, int(duration) - 32)}.\n"
         f"- Categories allowed: {', '.join(DYNAMIC_SHORT_CATEGORIES)}.\n"
         f"- Titles MUST be punchy (<= 44 chars), omit the game name prefix, contain ZERO generic filler ('Gameplay', 'Boss Showdown'), and ZERO occurrences of 'walkthrough'.\n"
@@ -1280,7 +1295,7 @@ def render_multiple_ai_discovered_shorts(
     priority_ts = sorted({int(c["start_sec"]) for c in ai_candidates} | {sec for sec, _ in parsed_chapters[:12]})
     duration, samples = extract_candidate_frames(video_path, num_samples=28, priority_timestamps=priority_ts)
 
-    combat_cats = {"combat", "chase", "boss"}
+    combat_cats = {"combat", "chase", "boss", "gang_hideout", "unique_weapon"}
     rich_chapters_present = len(parsed_chapters) >= 4
     visual_extras_used = 0
     rendered_list = []

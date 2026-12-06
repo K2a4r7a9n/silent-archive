@@ -1974,6 +1974,22 @@ def run_all_invariant_checks() -> int:
         if "photo studio" not in viom_src or "retry checkpoint" not in viom_src:
             fail("voice_intro_outro_mixer.py missing GTA VI pause-menu detection terms (photo studio / retry checkpoint)!")
 
+        import ai_shorts_discovery as asd_mod
+        import shorts_manager as sm_mod
+        for exp_cat in ("unique_car", "unique_weapon", "gang_hideout", "funny_death", "secret_easter_egg"):
+            if exp_cat not in asd_mod.DYNAMIC_SHORT_CATEGORIES:
+                fail(f"DYNAMIC_SHORT_CATEGORIES missing '{exp_cat}'!")
+            sc_copy = sm_mod.build_varied_short_copy(
+                game_title="Grand Theft Auto VI",
+                moment_label="Rare Chrome Supercar Heist",
+                part_num=10,
+                category=exp_cat,
+                recent_title_styles=["std_01_emdash"],
+                recent_desc_styles=[],
+            )
+            if "walkthrough" in (sc_copy.get("title", "") + sc_copy.get("desc", "")).lower():
+                fail(f"build_varied_short_copy emitted forbidden term for category '{exp_cat}': {sc_copy}")
+
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Channel Router, Story-Aware Intelligent Cutter, Thumbnail Showdown & Peak-First Shorts")
 
     print("\n" + "=" * 68)
