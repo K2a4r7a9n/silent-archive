@@ -196,6 +196,21 @@ def _verify_and_save_channel_creds(channel_arg: str, spec: dict, creds, auto_cus
     return {"channel_key": spec["router_key"], "channel_id": ch_id, "name": ch_title, "token_file": spec["token_file"], "customization": cust_res}
 
 
+def resolve_secret_path_for_channel(channel_arg: str, override_secret: str = None) -> str:
+    """Resolves OAuth client secret path: explicit override -> per-channel client_secret_<ch>.json -> spec/shared fallback."""
+    if override_secret:
+        p = override_secret if os.path.isabs(override_secret) else os.path.join(BASE_DIR, override_secret)
+        return p
+    spec = CHANNEL_AUTH_SPECS[channel_arg]
+    per_channel = os.path.join(BASE_DIR, f"client_secret_{channel_arg}.json")
+    if os.path.exists(per_channel):
+        return per_channel
+    spec_path = os.path.join(BASE_DIR, spec["secret_file"])
+    if os.path.exists(spec_path):
+        return spec_path
+    return os.path.join(BASE_DIR, "client_secret.json")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Multi-Channel OAuth setup & status tool")
     parser.add_argument("--channel", choices=sorted(CHANNEL_AUTH_SPECS.keys()))
@@ -204,6 +219,7 @@ def main():
     parser.add_argument("--get-url", action="store_true", help="Print the auth URL (or active listener URL) and exit")
     parser.add_argument("--url", help="Exchange an explicit redirect URL")
     parser.add_argument("--code", help="Exchange an explicit authorization code")
+    parser.add_argument("--client-secret", help="Explicit OAuth client_secret_*.json path for independent GCP quota isolation")
     parser.add_argument("--auto-customize", action="store_true", help="Apply channel banner/description/keywords right after authorization")
     parser.add_argument("--new-verifier", action="store_true")
     parser.add_argument("--status", action="store_true")
@@ -214,7 +230,7 @@ def main():
 
     spec = CHANNEL_AUTH_SPECS[args.channel]
     port = int(args.port or spec["default_port"])
-    secret_path = os.path.join(BASE_DIR, spec["secret_file"])
+    secret_path = resolve_secret_path_for_channel(args.channel, override_secret=args.client_secret)
     if not os.path.exists(secret_path):
         print(f"Error: client secret file missing: {secret_path}", flush=True)
         sys.exit(1)

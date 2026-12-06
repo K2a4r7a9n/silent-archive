@@ -1024,11 +1024,19 @@ def discover_dynamic_short_candidates(
         return []
 
     ch_lines = [f"  - {sec}s: {raw_c[:110]}" for sec, _, raw_c in valid_chapters[:50]]
+    grounded_hints_str = ""
+    try:
+        from grounded_entity_extractor import extract_grounded_episode_entities, format_grounded_shorts_hints
+        grounded_ents = extract_grounded_episode_entities(chapters=chapters, game_title=game_title, use_llm=False)
+        grounded_hints_str = format_grounded_shorts_hints(grounded_ents)
+    except Exception:
+        grounded_hints_str = ""
     cap_clause = f"up to {cap_limit}" if cap_limit is not None else "NO minimum and NO maximum count"
     prompt_text = (
         f"You are the ruthless Lead Shorts Producer for @thesilentgamearchive, a premier 4K/1440p gaming channel.\n"
         f"Episode: '{game_title}' Part {part_num} (Duration: {int(duration)}s = {duration / 60.0:.1f} min).\n\n"
         f"TIMESTAMPED EPISODE CHAPTERS:\n" + "\n".join(ch_lines) + "\n\n"
+        + grounded_hints_str +
         f"TASK: Select ALL genuinely viral, standalone 18–30 second YouTube Shorts moments ({cap_clause}).\n"
         f"CRITICAL QUALITY BAR — NEVER PUMP FILLER FOR VOLUME:\n"
         f"- Return ONLY scenes that open IMMEDIATELY mid-action in seconds 0–2 (ZERO slow lead-in or routine walking) and stop a cold viewer scrolling YouTube Shorts/TikTok.\n"

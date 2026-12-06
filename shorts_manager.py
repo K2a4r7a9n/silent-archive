@@ -781,10 +781,13 @@ def build_varied_short_copy(
             ("std_10_zero_cuts", f"Unedited Chaos: {m} — {gm_short} #Shorts"),
         ]
         m_low = m.lower()
+        first_word = re.split(r"\s+", m_low.strip(), maxsplit=1)[0] if m_low.strip() else ""
+        starts_gerund = len(first_word) > 4 and first_word.endswith("ing")
         t_pool = [
             (st_id, txt) for st_id, txt in raw_t_pool
-            if not (st_id == "std_03_scene_in" and (":" in m or m_low.startswith(("the ", "a ", "an ", "this ", "watch how "))))
-            and not (st_id == "std_06_wait_turn" and (":" in m or m_low.startswith(("watch how ", "this "))))
+            if not (st_id == "std_03_scene_in" and (":" in m or "scene" in m_low or starts_gerund or m_low.startswith(("the ", "a ", "an ", "this ", "watch how "))))
+            and not (st_id == "std_05_sideways" and ("goes " in m_low or "wrong" in m_low))
+            and not (st_id == "std_06_wait_turn" and (":" in m or starts_gerund or "goes " in m_low or "plays out" in m_low or "scene" in m_low or m_low.startswith(("watch how ", "this "))))
         ] or raw_t_pool
 
     rec_t = list(recent_title_styles or [])[-5:]

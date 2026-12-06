@@ -2000,6 +2000,53 @@ def run_all_invariant_checks() -> int:
             if "walkthrough" in (sc_copy.get("title", "") + sc_copy.get("desc", "")).lower():
                 fail(f"build_varied_short_copy emitted forbidden term for category '{exp_cat}': {sc_copy}")
 
+        import grounded_entity_extractor as gee_mod
+        gee_src = open(os.path.join(BASE_DIR, "grounded_entity_extractor.py"), encoding="utf-8").read()
+        if "usage_metadata=" not in gee_src or "_load_gemini_key" not in gee_src:
+            fail("grounded_entity_extractor.py missing usage_metadata= or .env key fallback!")
+        gee_res = gee_mod.extract_grounded_episode_entities(
+            chapters=[
+                "03:30 - Steal Karin Futo Supercar & Clear Cartel Hideout",
+                "08:00 - Open Guild Mail & Patch Notes",
+                "12:00 - Funny Paramedic Crash Chaos",
+                "15:00 - Testwalkthrough2 Boss Fight",
+            ],
+            game_title="Grand Theft Auto VI",
+            use_llm=False,
+        )
+        eb = gee_res.get("entities_by_class") or {}
+        if not eb.get("unique_vehicle") or not eb.get("gang_hideout") or not eb.get("funny_moment") or not eb.get("mail_code_patch_note"):
+            fail(f"grounded_entity_extractor failed deterministic grounding across viral classes: {gee_res}")
+        for _cls, _rows in eb.items():
+            for _row in _rows:
+                if not _row.get("grounded") or "walkthrough" in str(_row.get("text", "")).lower():
+                    fail(f"grounded_entity_extractor emitted ungrounded or forbidden row: {_row}")
+
+        gram_1 = sm_mod.build_varied_short_copy(
+            game_title="Grand Theft Auto VI",
+            moment_label="Paramedic Chaos Goes Instantly Wrong",
+            part_num=56,
+            seed_key="gram_test_paramedic",
+        )
+        gram_2 = sm_mod.build_varied_short_copy(
+            game_title="Grand Theft Auto VI",
+            moment_label="Summoning Personal Vehicle via Smartphone",
+            part_num=56,
+            seed_key="gram_test_summoning",
+        )
+        if "plays out" in gram_1.get("title", "").lower() or "this summoning" in gram_2.get("title", "").lower():
+            fail(f"Shorts grammar filter regressed: {gram_1.get('title')} / {gram_2.get('title')}")
+
+        design_txt2 = open(os.path.join(BASE_DIR, "DESIGN.md"), encoding="utf-8").read()
+        if "Veo 3.1" not in design_txt2:
+            fail("DESIGN.md missing Section 6 Veo 3.1 Non-Gameplay Channel Trailer Spec!")
+        import importlib.util as _ilu_ac
+        _ac_spec = _ilu_ac.spec_from_file_location("auth_channel", os.path.join(BASE_DIR, "scripts", "auth_channel.py"))
+        _ac_mod = _ilu_ac.module_from_spec(_ac_spec)
+        _ac_spec.loader.exec_module(_ac_mod)
+        if not callable(getattr(_ac_mod, "resolve_secret_path_for_channel", None)):
+            fail("scripts/auth_channel.py missing resolve_secret_path_for_channel!")
+
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Channel Router, Story-Aware Intelligent Cutter, Thumbnail Showdown & Peak-First Shorts")
 
     print("\n" + "=" * 68)

@@ -35,6 +35,9 @@ Every production change must preserve existing baked-in behaviors and leave the 
      python3.11 test_pipeline_invariants.py
      ```
 
+3.5. **Elephant-Goldfish Cold Review (Multi-File / Pipeline Changes)**:
+   - After editing multi-module pipeline logic (context-rich "Elephant"), invoke a zero-context `goldfish-reviewer` subagent (`.agents/subagents.md`) on the `git diff` against `CHANNEL_PIPELINE_STANDARDS.md` and `DESIGN.md` before reloading `launchd` so blind spots are caught cleanly.
+
 4. **Reload `launchd` Watcher Daemon & Verify Startup**:
    - Optional: arm private-draft Canary mode before live queue resumption if verifying a high-risk upload/audio change (`python3.11 youtube_uploader.py --arm-canary 1`, clear afterward with `--clear-canary`).
    - If the daemon is stuck on a fixed staged package, clear stale `_last_gatekeeper_fail_epoch` / `_last_gatekeeper_fail_sig` fields only if safe, then restart:

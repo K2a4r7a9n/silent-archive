@@ -68,3 +68,16 @@ Whenever Local-First keyframe poster synthesis falls below standard (`$0.00` pol
 ## 5. Immutable Lexical & Editorial Guardrails
 - Strictly **`0%` forbidden terms** (`walkthrough`, `walk-through`, `walkthru`) across all artwork, prompts, titles, descriptions, tags, subtitles, and social packages. Use `Playthrough`, `Gameplay`, `No Commentary`, `Live Comms`, or `Ambience`.
 - Never stamp misleading resolution claims (`4K` badge on `1440p` footage) onto posters, titles, or tags.
+
+---
+
+## 6. Optional Veo 3.1 Non-Gameplay Channel Trailer & Stinger Spec
+
+> **Strict Authenticity Rule:** NEVER use Veo 3.1 to generate gameplay footage. Veo 3.1 is reserved **strictly** for 8–15s non-gameplay channel trailers, animated logo stingers, or end-card backdrops using Google's `[Cinematography] + [Subject] + [Action] + [Context] + [Style & Ambiance]` structure:
+
+- **Main (`The Silent Game Archive`) Trailer Prompt**:
+  - `[Cinematography] Slow anamorphic dolly push-in on a museum-grade obsidian gallery table. [Subject] An embossed warm ivory (#F4F1EA) collector archive crest catches subtle rim light beside brass reels. [Action] Fine sumi-ink smoke curls gently upward into the dark backdrop without obscuring the crest. [Context] Minimalist archival studio lit only by soft amber and lagoon-teal accents. [Style & Ambiance] Shot on 35mm cinema lens, calm atmospheric hum, zero voiceover, crisp #F4F1EA monochrome contrast.`
+- **Mobile (`The Silent Mobile Archive`) Trailer Prompt**:
+  - `[Cinematography] Smooth 60fps vertical 9:16 macro tracking shot gliding over frosted dark slate. [Subject] Sleek warm-ivory glass shards align into a sharp geometric mobile emblem. [Action] Crisp prismatic cyan and gold light pulses ripple outward cleanly across the edge. [Context] Deep charcoal studio environment (#12151C). [Style & Ambiance] High-contrast modern editorial motion design, subtle percussive sub-bass hit, zero dialogue.`
+- **Ambience (`The Silent Ambience Archive`) Loop Card Prompt**:
+  - `[Cinematography] Locked tripod wide 16:9 shot at blue hour. [Subject] Calm twilight ocean swell gently lapping an empty wooden pier in Leonida-inspired warm light. [Action] Slow natural mist drifts laterally across the water surface. [Context] Quiet coastal horizon in midnight indigo (#0A0E17) and soft amber (#E8A85C). [Style & Ambiance] Natural ambient waves and distant breeze, photorealistic, peaceful 16:9 composition.`
