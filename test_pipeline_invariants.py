@@ -2178,6 +2178,98 @@ def run_all_invariant_checks() -> int:
     _c2 = _sm_s11.build_varied_short_copy("Grand Theft Auto VI", _sm_s11._strip_all_wrappers(_c1["title"], "Grand Theft Auto VI"), part_num=42, category="combat", seed_key="s11_ctr_a")
     if _sm_s11._strip_all_wrappers(_c1["title"], "Grand Theft Auto VI") != _sm_s11._strip_all_wrappers(_c2["title"], "Grand Theft Auto VI"):
         fail(f"CTR Short wrapper stripping not idempotent: {_c1['title']} vs {_c2['title']}")
+    # Continuous live pending-upload audit + Mobile-scoped AFK part numbering
+    with tempfile.TemporaryDirectory() as _td_audit:
+        _q_aud = os.path.join(_td_audit, "upload_queue")
+        _l_aud = os.path.join(_td_audit, "logs")
+        _p_aud = os.path.join(_td_audit, "processed")
+        os.makedirs(_q_aud, exist_ok=True)
+        os.makedirs(_l_aud, exist_ok=True)
+        os.makedirs(os.path.join(_p_aud, "AFK_Journey"), exist_ok=True)
+        # Old Main AFK file on disk must NOT inflate Mobile part numbering
+        open(os.path.join(_p_aud, "AFK_Journey", "AFK part 101 (12:1:26).MP4"), "w").close()
+        _mob_mp4 = os.path.join(_p_aud, "AFK_Journey", "AFK part 1 (12:1:26).MP4")
+        open(_mob_mp4, "w").close()
+        json.dump({"target_channel_key": "mobile", "part_num": 1, "status": "uploaded"}, open(os.path.join(_q_aud, "package_AFK_Journey_Part_101.json"), "w"))
+        json.dump({"target_channel_key": "mobile", "part_num": 2, "status": "ready_for_upload"}, open(os.path.join(_q_aud, "package_AFK_Journey_Part_102.json"), "w"))
+        _next_mob_afk = vf_mod.get_next_afk_part_num(
+            channel_key="mobile",
+            queue_dir=_q_aud,
+            schedule_state_file=os.path.join(_td_audit, "schedule_state.json"),
+            processed_base=_p_aud,
+        )
+        if _next_mob_afk != 3:
+            fail(f"Expected next Mobile AFK part == 3 (ignoring Main Part 101 filename), got {_next_mob_afk}")
+
+        _dead_mp4 = os.path.join(_td_audit, "dead_src.mp4")
+        open(_dead_mp4, "w").close()
+        json.dump(
+            {"status": "uploaded", "youtube_video_id": "DEAD_VID_3H", "video_path": _dead_mp4, "title": "Broken Ep"},
+            open(os.path.join(_q_aud, "package_GTA_Broken.json"), "w"),
+        )
+
+        from datetime import datetime as _dt_aud, timedelta as _tdelta_aud, timezone as _tz_aud
+        _now_aud = _dt_aud.now(_tz_aud.utc)
+        _t_3h = (_now_aud - _tdelta_aud(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _t_20m = (_now_aud - _tdelta_aud(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _deleted_mock = []
+
+        class _MockExec:
+            def __init__(self, payload):
+                self._payload = payload
+            def execute(self):
+                return self._payload
+
+        class _MockYT:
+            def channels(self):
+                class _C:
+                    def list(self, **kw):
+                        return _MockExec({"items": [{"contentDetails": {"relatedPlaylists": {"uploads": "UU_MAIN"}}}]})
+                return _C()
+            def playlistItems(self):
+                class _P:
+                    def list(self, **kw):
+                        return _MockExec({"items": [
+                            {"contentDetails": {"videoId": vid}}
+                            for vid in ("DEAD_VID_3H", "GRACE_VID_20M", "DUP_A", "DUP_B", "AFK_MAIN", "LOW_TH")
+                        ]})
+                return _P()
+            def videos(self):
+                class _V:
+                    def list(self, **kw):
+                        return _MockExec({"items": [
+                            {"id": "DEAD_VID_3H", "snippet": {"title": "Broken Ep", "publishedAt": _t_3h, "thumbnails": {"maxres": {"width": 1280}}}, "status": {"privacyStatus": "private", "publishAt": "2027-01-10T14:00:00Z", "uploadStatus": "uploaded"}, "contentDetails": {"duration": "P0D"}},
+                            {"id": "GRACE_VID_20M", "snippet": {"title": "Fresh Upload", "publishedAt": _t_20m, "thumbnails": {"maxres": {"width": 1280}}}, "status": {"privacyStatus": "private", "uploadStatus": "uploaded"}, "contentDetails": {"duration": "P0D"}},
+                            {"id": "DUP_A", "snippet": {"title": "Same Title Ep", "publishedAt": _t_3h, "thumbnails": {"maxres": {"width": 1280}}}, "status": {"privacyStatus": "private", "publishAt": "2027-01-11T14:00:00Z", "uploadStatus": "processed"}, "contentDetails": {"duration": "PT25M"}},
+                            {"id": "DUP_B", "snippet": {"title": "Same Title Ep", "publishedAt": _t_3h, "thumbnails": {"maxres": {"width": 1280}}}, "status": {"privacyStatus": "private", "publishAt": "2027-01-12T14:00:00Z", "uploadStatus": "processed"}, "contentDetails": {"duration": "PT25M"}},
+                            {"id": "AFK_MAIN", "snippet": {"title": "AFK Journey - Part 105: Trial | 120FPS", "publishedAt": _t_3h, "thumbnails": {"maxres": {"width": 1280}}}, "status": {"privacyStatus": "private", "publishAt": "2027-01-13T14:00:00Z", "uploadStatus": "processed"}, "contentDetails": {"duration": "PT40M"}},
+                            {"id": "LOW_TH", "snippet": {"title": f"Cocaine {FORBIDDEN[0]} Test Ep", "publishedAt": _t_3h, "thumbnails": {"high": {"width": 480}}}, "status": {"privacyStatus": "private", "publishAt": "2027-01-14T14:00:00Z", "uploadStatus": "processed"}, "contentDetails": {"duration": "PT20M"}},
+                        ]})
+                    def delete(self, id=None):
+                        _deleted_mock.append(id)
+                        return _MockExec({})
+                return _V()
+
+        _aud_res = vf_mod.audit_live_pending_uploads(
+            auto_heal=True,
+            min_dead_age_sec=7200.0,
+            base_dir=_td_audit,
+            queue_dir=_q_aud,
+            yt_clients={"main": _MockYT()},
+            logs_dir=_l_aud,
+        )
+        if _deleted_mock != ["DEAD_VID_3H"]:
+            fail(f"audit_live_pending_uploads deleted wrong set: {_deleted_mock}")
+        if not _aud_res.get("processing_grace") or _aud_res["processing_grace"][0]["video_id"] != "GRACE_VID_20M":
+            fail(f"audit_live_pending_uploads failed 2h transcode grace check: {_aud_res}")
+        _reset_pkg = json.load(open(os.path.join(_q_aud, "package_GTA_Broken.json")))
+        if _reset_pkg.get("status") != "ready_for_upload" or _reset_pkg.get("youtube_video_id") is not None:
+            fail(f"audit_live_pending_uploads failed to reset dead package: {_reset_pkg}")
+        _issue_types = {it["type"] for it in _aud_res.get("issues", [])}
+        for _exp_t in ("dead_upload", "duplicate_scheduled_title", "mobile_game_on_main", "low_res_or_missing_thumbnail", "forbidden_or_policy_title"):
+            if _exp_t not in _issue_types:
+                fail(f"audit_live_pending_uploads missed issue type '{_exp_t}': {_issue_types}")
+
     ok("Section 11 verified: 3-Project Split + Spillover OAuth Router & Outside-Perspective Growth Watchdog verified")
 
     print("\n" + "=" * 68)

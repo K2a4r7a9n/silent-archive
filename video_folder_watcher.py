@@ -419,7 +419,280 @@ def run_periodic_health_watchdog() -> dict:
         except Exception:
             pass
 
+    # 5. Continuous live pending-upload audit across all 3 channels (every 3h; low quota cost)
+    try:
+        audit_report_path = os.path.join(LOGS_DIR, "live_pending_audit.json")
+        last_audit_ts = 0.0
+        if os.path.exists(audit_report_path):
+            try:
+                with open(audit_report_path, "r", encoding="utf-8") as af_in:
+                    last_audit_ts = float((json.load(af_in) or {}).get("checked_at_epoch", 0.0))
+            except Exception:
+                last_audit_ts = os.path.getmtime(audit_report_path)
+        if (time.time() - last_audit_ts) >= 3.0 * 3600.0:
+            live_res = audit_live_pending_uploads(auto_heal=True)
+            if live_res.get("issues_count", 0) > 0:
+                issues.append(f"live_pending_issues:{live_res['issues_count']}")
+    except Exception:
+        pass
+
     return {"status": "warn" if issues else "ok", "issues": issues, "trimmed_logs": trimmed_logs}
+
+
+def audit_live_pending_uploads(
+    auto_heal: bool = True,
+    min_dead_age_sec: float = 7200.0,
+    base_dir: str = BASE_DIR,
+    queue_dir: str = QUEUE_DIR,
+    yt_clients: dict = None,
+    logs_dir: str = LOGS_DIR,
+) -> dict:
+    """
+    Continuously audits all non-public/scheduled uploads across enabled channels (`main`, `ambience`, `mobile`):
+    - Detects broken `P0D`/`PT0S` or `failed`/`rejected` uploads past the 2h transcode grace window, deletes
+      them when `auto_heal=True`, and resets matching local packages with intact `.mp4` files to `ready_for_upload`.
+    - Flags duplicate scheduled titles, mobile-only games on `main`, low-res thumbnails on non-Shorts, and
+      forbidden/policy title terms, persisting the report atomically to `logs/live_pending_audit.json`.
+    """
+    from channel_router import load_channels_config
+    from quota_ledger import QuotaLedger
+
+    now_dt = datetime.now(timezone.utc)
+    now_ts = now_dt.timestamp()
+    is_live_run = yt_clients is None
+    ledger = QuotaLedger(base_dir=base_dir) if is_live_run else None
+
+    if yt_clients is not None:
+        channel_keys = list(yt_clients.keys())
+    else:
+        cfg = load_channels_config(config_path=os.path.join(base_dir, "config", "channels.json"))
+        channel_keys = [
+            k for k, v in (cfg.get("channels") or {}).items()
+            if isinstance(v, dict) and v.get("enabled", True) and v.get("channel_id")
+        ]
+
+    mobile_only_markers = ("afk journey", "plinkidle", "clicky islands")
+    forbidden_policy_markers = ("walkthrough", "walk-through", "walkthru", "cocaine", "lost drugs")
+
+    report_channels = {}
+    all_issues = []
+    healed = []
+    processing_grace = []
+
+    for ch_key in channel_keys:
+        tok_name = None
+        yt = None
+        if yt_clients is not None:
+            yt = yt_clients.get(ch_key)
+        else:
+            try:
+                from google.oauth2.credentials import Credentials
+                import googleapiclient.discovery
+
+                tok_name, rem = ledger.select_token_for_channel(ch_key, "upload")
+                if not tok_name or rem < 200:
+                    tok_name, rem = ledger.select_token_for_channel(ch_key, "list")
+                if not tok_name or rem < 200:
+                    report_channels[ch_key] = {"status": "skipped_low_quota", "remaining": rem}
+                    continue
+                tok_path = os.path.join(base_dir, tok_name)
+                if not os.path.exists(tok_path):
+                    report_channels[ch_key] = {"status": "skipped_missing_token"}
+                    continue
+                creds = Credentials.from_authorized_user_file(tok_path)
+                yt = googleapiclient.discovery.build("youtube", "v3", credentials=creds)
+            except Exception as ce:
+                report_channels[ch_key] = {"status": f"auth_error:{str(ce)[:80]}"}
+                continue
+
+        if yt is None:
+            continue
+
+        try:
+            ch_res = yt.channels().list(mine=True, part="contentDetails").execute()
+            if ledger and tok_name:
+                ledger.record_usage(tok_name, "list")
+            uploads_pl = (
+                (ch_res.get("items") or [{}])[0]
+                .get("contentDetails", {})
+                .get("relatedPlaylists", {})
+                .get("uploads")
+            )
+            if not uploads_pl:
+                report_channels[ch_key] = {"status": "no_uploads_playlist"}
+                continue
+
+            vids = []
+            page_token = None
+            while len(vids) < 150:
+                pl_res = yt.playlistItems().list(
+                    playlistId=uploads_pl,
+                    part="contentDetails",
+                    maxResults=50,
+                    pageToken=page_token,
+                ).execute()
+                if ledger and tok_name:
+                    ledger.record_usage(tok_name, "list")
+                for it in pl_res.get("items", []):
+                    vid_id = (it.get("contentDetails") or {}).get("videoId")
+                    if vid_id:
+                        vids.append(vid_id)
+                page_token = pl_res.get("nextPageToken")
+                if not page_token:
+                    break
+
+            pending_rows = []
+            for i in range(0, len(vids), 50):
+                batch = vids[i:i + 50]
+                if not batch:
+                    continue
+                v_res = yt.videos().list(id=",".join(batch), part="snippet,status,contentDetails").execute()
+                if ledger and tok_name:
+                    ledger.record_usage(tok_name, "list")
+                for v in v_res.get("items", []):
+                    st = v.get("status") or {}
+                    priv = st.get("privacyStatus")
+                    pub_at = st.get("publishAt")
+                    if priv != "public" or pub_at:
+                        pending_rows.append(v)
+
+            seen_norm_titles = {}
+            ch_issues = []
+
+            for v in pending_rows:
+                vid = v.get("id")
+                sn = v.get("snippet") or {}
+                st = v.get("status") or {}
+                cd = v.get("contentDetails") or {}
+                title = str(sn.get("title") or "")
+                title_low = title.lower()
+                dur = cd.get("duration")
+                up_status = str(st.get("uploadStatus") or "").lower()
+
+                age_sec = 999999.0
+                pub_iso = sn.get("publishedAt") or ""
+                if pub_iso:
+                    try:
+                        dt_pub = datetime.fromisoformat(pub_iso.replace("Z", "+00:00"))
+                        age_sec = max(0.0, (now_dt - dt_pub).total_seconds())
+                    except Exception:
+                        age_sec = 999999.0
+
+                # 1. Dead / failed upload check (respecting 2h transcode grace window)
+                is_dead = (dur in ("P0D", "PT0S", None, "")) or (up_status in ("failed", "rejected"))
+                if is_dead:
+                    if age_sec < float(min_dead_age_sec):
+                        processing_grace.append({"channel": ch_key, "video_id": vid, "age_sec": round(age_sec, 1), "duration": dur, "uploadStatus": up_status})
+                    else:
+                        iss = {"channel": ch_key, "video_id": vid, "type": "dead_upload", "title": title, "duration": dur, "uploadStatus": up_status}
+                        ch_issues.append(iss)
+                        all_issues.append(iss)
+                        if is_live_run:
+                            emit_deduped_health_alert(
+                                f"dead_pending_upload_{ch_key}_{vid}",
+                                "Dead Pending Upload Detected",
+                                f"[{ch_key}] {vid} ({title[:70]}) stuck as duration={dur} status={up_status}",
+                                cooldown_hours=12.0,
+                            )
+                        if auto_heal:
+                            healed_ok = False
+                            try:
+                                yt.videos().delete(id=vid).execute()
+                                if ledger and tok_name:
+                                    ledger.record_usage(tok_name, "delete")
+                                healed_ok = True
+                            except Exception:
+                                healed_ok = False
+                            reset_pkg = None
+                            if healed_ok and os.path.exists(queue_dir):
+                                for qfn in sorted(os.listdir(queue_dir)):
+                                    if not (qfn.startswith("package_") and qfn.endswith(".json")):
+                                        continue
+                                    qp = os.path.join(queue_dir, qfn)
+                                    try:
+                                        with open(qp, "r", encoding="utf-8") as qf:
+                                            qd = json.load(qf)
+                                        if qd.get("youtube_video_id") == vid or qd.get("video_id") == vid:
+                                            vp = qd.get("video_path") or ""
+                                            if vp and os.path.exists(vp):
+                                                qd["status"] = "ready_for_upload"
+                                                qd.pop("youtube_video_id", None)
+                                                qd.pop("video_id", None)
+                                                qd["last_error"] = f"auto_healed_dead_upload_{vid}"
+                                                tmp_q = f"{qp}.tmp.{os.getpid()}"
+                                                with open(tmp_q, "w", encoding="utf-8") as qw:
+                                                    json.dump(qd, qw, indent=2, ensure_ascii=False)
+                                                os.replace(tmp_q, qp)
+                                                reset_pkg = qfn
+                                            break
+                                    except Exception:
+                                        pass
+                            healed.append({"channel": ch_key, "video_id": vid, "deleted": healed_ok, "reset_package": reset_pkg})
+                        continue
+
+                # 2. Duplicate scheduled titles on the same channel
+                norm_title = re.sub(r"\s+", " ", title_low).strip()
+                if norm_title:
+                    if norm_title in seen_norm_titles:
+                        iss = {"channel": ch_key, "video_id": vid, "type": "duplicate_scheduled_title", "duplicate_of": seen_norm_titles[norm_title], "title": title}
+                        ch_issues.append(iss)
+                        all_issues.append(iss)
+                    else:
+                        seen_norm_titles[norm_title] = vid
+
+                # 3. Wrong-channel routing (mobile-only game pending on main)
+                if ch_key == "main" and any(m in title_low for m in mobile_only_markers):
+                    iss = {"channel": ch_key, "video_id": vid, "type": "mobile_game_on_main", "title": title}
+                    ch_issues.append(iss)
+                    all_issues.append(iss)
+
+                # 4. Low-resolution / missing thumbnail on non-Shorts (past 1h grace)
+                is_short = "#shorts" in title_low or bool(re.fullmatch(r"PT(?:[1-5]?\dS)", str(dur or "")))
+                if (not is_short) and age_sec >= 3600.0:
+                    thumbs = sn.get("thumbnails") or {}
+                    max_th = thumbs.get("maxres") or thumbs.get("standard") or thumbs.get("high") or {}
+                    th_w = int(max_th.get("width") or 0)
+                    if th_w < 1280:
+                        iss = {"channel": ch_key, "video_id": vid, "type": "low_res_or_missing_thumbnail", "thumb_width": th_w, "title": title}
+                        ch_issues.append(iss)
+                        all_issues.append(iss)
+
+                # 5. Forbidden / policy title terms
+                hit_terms = [m for m in forbidden_policy_markers if m in title_low]
+                if hit_terms:
+                    iss = {"channel": ch_key, "video_id": vid, "type": "forbidden_or_policy_title", "terms": hit_terms, "title": title}
+                    ch_issues.append(iss)
+                    all_issues.append(iss)
+
+            report_channels[ch_key] = {
+                "status": "ok",
+                "scanned": len(vids),
+                "pending_count": len(pending_rows),
+                "issues": ch_issues,
+            }
+        except Exception as e:
+            report_channels[ch_key] = {"status": f"error:{str(e)[:120]}"}
+
+    report = {
+        "checked_at_epoch": now_ts,
+        "checked_at_iso": now_dt.isoformat(),
+        "auto_heal": bool(auto_heal),
+        "channels": report_channels,
+        "issues_count": len(all_issues),
+        "issues": all_issues,
+        "healed": healed,
+        "processing_grace": processing_grace,
+    }
+    try:
+        os.makedirs(logs_dir, exist_ok=True)
+        out_p = os.path.join(logs_dir, "live_pending_audit.json")
+        tmp_o = f"{out_p}.tmp.{os.getpid()}"
+        with open(tmp_o, "w", encoding="utf-8") as ow:
+            json.dump(report, ow, indent=2, ensure_ascii=False)
+        os.replace(tmp_o, out_p)
+    except Exception:
+        pass
+    return report
 
 
 def drain_pending_metadata_sync(max_updates: int = 10, base_dir: str = BASE_DIR, queue_dir: str = QUEUE_DIR) -> dict:
@@ -1239,24 +1512,62 @@ def get_authenticated_service(preferred_token=None, expected_channel_id=None):
     trigger_automatic_oauth_reauth_alert(open_browser=True)
     raise RuntimeError("Could not authenticate YouTube API for The Silent Game Archive!")
 
-def get_next_afk_part_num():
+def get_next_afk_part_num(
+    channel_key: str = "mobile",
+    queue_dir: str = QUEUE_DIR,
+    schedule_state_file: str = SCHEDULE_STATE_FILE,
+    processed_base: str = PROCESSED_BASE,
+):
     max_part = 0
-    proc_dir = os.path.join(PROCESSED_BASE, "AFK_Journey")
+    if channel_key == "mobile":
+        if os.path.exists(queue_dir):
+            for f in os.listdir(queue_dir):
+                if not (f.startswith("package_AFK_Journey") and f.endswith(".json")):
+                    continue
+                try:
+                    with open(os.path.join(queue_dir, f), "r", encoding="utf-8") as qf:
+                        qd = json.load(qf)
+                    if (qd.get("target_channel_key") or "main") != "mobile":
+                        continue
+                    p_val = qd.get("part_num") or qd.get("part")
+                    if p_val:
+                        max_part = max(max_part, int(float(p_val)))
+                except Exception:
+                    pass
+        if os.path.exists(schedule_state_file):
+            try:
+                with open(schedule_state_file, "r", encoding="utf-8") as sf:
+                    state = json.load(sf)
+                for it in state.get("scheduled_items", []):
+                    if (
+                        it.get("game_title") == "AFK Journey"
+                        and (it.get("target_channel_key") or "main") == "mobile"
+                        and it.get("part")
+                    ):
+                        try:
+                            max_part = max(max_part, int(float(it.get("part"))))
+                        except (ValueError, TypeError):
+                            pass
+            except Exception:
+                pass
+        return max_part + 1
+
+    proc_dir = os.path.join(processed_base, "AFK_Journey")
     if os.path.exists(proc_dir):
         for f in os.listdir(proc_dir):
             m = re.search(r"part\s*(\d+)", f, re.IGNORECASE)
             if m:
                 max_part = max(max_part, int(m.group(1)))
 
-    if os.path.exists(QUEUE_DIR):
-        for f in os.listdir(QUEUE_DIR):
+    if os.path.exists(queue_dir):
+        for f in os.listdir(queue_dir):
             m_q = re.search(r"package_AFK_Journey_Part_(\d+)\.json", f, re.IGNORECASE)
             if m_q:
                 max_part = max(max_part, int(m_q.group(1)))
 
-    if os.path.exists(SCHEDULE_STATE_FILE):
+    if os.path.exists(schedule_state_file):
         try:
-            with open(SCHEDULE_STATE_FILE) as sf:
+            with open(schedule_state_file, "r", encoding="utf-8") as sf:
                 state = json.load(sf)
                 for it in state.get("scheduled_items", []):
                     if it.get("game_title") == "AFK Journey" and it.get("part"):
