@@ -2995,7 +2995,7 @@ def evaluate_local_keyframe_quality(image_path, scored_keyframes=None, is_clean_
 
             if edge_std < 14.0:
                 reasons.append(f"soft/blurry frame (edge_std={edge_std:.1f} < 14.0)")
-            if mean_luma < 32.0 or mean_luma > 215.0:
+            if mean_luma < 48.0 or mean_luma > 215.0:
                 reasons.append(f"poor exposure (mean_luma={mean_luma:.1f})")
             if std_luma < 30.0:
                 reasons.append(f"flat contrast (std_luma={std_luma:.1f} < 30.0)")
@@ -3047,12 +3047,17 @@ def evaluate_local_keyframe_quality(image_path, scored_keyframes=None, is_clean_
                     metrics["ocr_word_count"] = len(words)
                     low_ocr = " ".join(words).lower()
                     menu_hits = [
-                        kw for kw in ("settings", "inventory", "pause menu", "press any button", "loading...", "main menu")
+                        kw
+                        for kw in (
+                            "settings", "inventory", "pause menu", "press any button", "loading...", "main menu",
+                            "three sheets", "waypoint", "legend", "buy", "wear", "equip", "tattoo",
+                            "weapon wheel", "donnie's mail", "brief", "options", "sweatshirt", "select", "back", "price",
+                        )
                         if kw in low_ocr
                     ]
                     if menu_hits:
                         reasons.append(f"menu/loading UI detected ({', '.join(menu_hits)})")
-                    elif len(words) >= 14:
+                    elif len(words) >= 8:
                         reasons.append(f"heavy UI/text clutter ({len(words)} words)")
                 except Exception:
                     pass
@@ -3113,8 +3118,8 @@ def _render_local_collector_poster(raw_keyframe_path, metadata, variant="A", is_
     # Soft feathered top-left atmospheric scrim behind typography (no flat box, no bottom-right blob)
     scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     sdraw = ImageDraw.Draw(scrim)
-    sdraw.ellipse([-120, -100, 1280, 310], fill=(6, 8, 14, 185))
-    scrim = scrim.filter(ImageFilter.GaussianBlur(48))
+    sdraw.ellipse([-140, -90, 1280, 235], fill=(6, 8, 14, 195))
+    scrim = scrim.filter(ImageFilter.GaussianBlur(38))
     canvas = Image.alpha_composite(canvas, scrim)
 
     # Subtle duration-pill scrim ONLY when bottom-right corner is bright (> 165)
@@ -3165,18 +3170,22 @@ def _render_local_collector_poster(raw_keyframe_path, metadata, variant="A", is_
         part_line = f"PART {p_int}  •  {hero_text}"
 
     serif_path = CINZEL_FONT if os.path.exists(CINZEL_FONT) else BEBAS_FONT
-    title_font = ImageFont.truetype(serif_path, 54)
-    sub_font = ImageFont.truetype(serif_path, 30)
-
-    tx, ty = 60, 48
+    title_font = ImageFont.truetype(serif_path, 86)
+    tx, ty = 62, 50
     tdraw = ImageDraw.Draw(canvas)
-    for dx, dy in [(-2, 2), (2, 2), (0, 3), (3, 3)]:
+    sub_size = 38
+    sub_font = ImageFont.truetype(serif_path, sub_size)
+    while tdraw.textlength(part_line, font=sub_font) > 1250 and sub_size > 28:
+        sub_size -= 2
+        sub_font = ImageFont.truetype(serif_path, sub_size)
+
+    for dx, dy in [(-2, 2), (2, 2), (0, 4), (4, 4)]:
         tdraw.text((tx + dx, ty + dy), display_game, font=title_font, fill=(6, 8, 12, 235))
-        tdraw.text((tx + dx, ty + 66 + dy), part_line, font=sub_font, fill=(6, 8, 12, 235))
+        tdraw.text((tx + dx, ty + 96 + dy), part_line, font=sub_font, fill=(6, 8, 12, 235))
 
     ivory = (244, 241, 234, 255)
     tdraw.text((tx, ty), display_game, font=title_font, fill=ivory)
-    tdraw.text((tx, ty + 66), part_line, font=sub_font, fill=ivory)
+    tdraw.text((tx, ty + 96), part_line, font=sub_font, fill=ivory)
 
     return canvas.convert("RGB").filter(ImageFilter.UnsharpMask(radius=1.1, percent=106, threshold=2))
 
