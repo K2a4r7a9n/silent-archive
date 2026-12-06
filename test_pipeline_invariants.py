@@ -274,7 +274,17 @@ def run_all_invariant_checks() -> int:
         fail("Setting-aware Rule B guardrails missing on GTA VI club prompt!")
     if "0% forced random women" not in p_gta_solo:
         fail("Solo episode guardrail missing on GTA VI solo wilderness prompt!")
-    ok("Thumbnail Rule A & Setting-Aware Rule B prompt guardrails verified")
+    for nb_hdr in ("STYLE & FRAME:", "SUBJECT & SCENE:", "COMPOSITION & LIGHTING:", "TYPOGRAPHY & SAFE ZONE:"):
+        if nb_hdr not in p_cod or nb_hdr not in p_gta_club:
+            fail(f"build_baked_master_prompt missing Nano Banana prose section '{nb_hdr}'!")
+    design_md_p = os.path.join(BASE_DIR, "DESIGN.md")
+    if not os.path.exists(design_md_p):
+        fail("Repo-level DESIGN.md specification is missing!")
+    design_txt = open(design_md_p, encoding="utf-8").read()
+    for req_tok in ("#F4F1EA", "The Silent Game Archive", "The Silent Mobile Archive", "The Silent Ambience Archive", "Nano Banana"):
+        if req_tok not in design_txt:
+            fail(f"DESIGN.md missing required brand token/section '{req_tok}'!")
+    ok("Thumbnail Rule A, Setting-Aware Rule B & DESIGN.md Nano Banana prompt guardrails verified")
 
     # --- 6. TikTok Schedule GTA VI Priority + Variety ---
     tt_sched = json.load(open(os.path.join(BASE_DIR, "tiktok_schedule.json")))

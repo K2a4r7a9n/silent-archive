@@ -900,20 +900,27 @@ def build_baked_master_prompt(
         )
     )
 
-    return (
-        f"Gallery-grade Illustrated Collector Movie Poster (16:9 aspect ratio) in the signature painterly sumi-ink, "
-        f"expressive charcoal splatter, and rich selective watercolor/ember-wash style of Yoji Shinkawa and Drew Struzan, "
-        f"framed by a SINGLE crisp warm off-white (#F4F1EA) fine-art collector-poster outer border (~28px wide) with ZERO inner black outline or secondary frame lines. "
-        f"100% FULL-BLEED PAINTED INTERIOR CANVAS (0% WHITEOUTS & 0% EMPTY BLACK CORNER BLOBS): Every square inch inside the single #F4F1EA outer border—including all four corners—must be "
-        f"100% painted with rich dark ink-and-watercolor environment, architecture, foliage, lighting, and atmosphere right up to the #F4F1EA border (NO inner black box line, NO unpainted white paper corners, and NO empty black smudge blobs in the bottom-right corner). "
-        f"{ref_directive}"
-        f"Use {comp_layout}. {femme_directive}"
-        f"UNIFORM WARM OFF-WHITE (#F4F1EA) UPPER-LEFT TYPOGRAPHY (NO rectangular dark text box, NO isolated black cloud blob, NO giant 3D metal text, NO pill stickers, NO '[4K 60FPS]' badges): "
-        f"Set directly over a natural dark charcoal/indigo watercolor sky or atmosphere wash in the upper-left corner (occupying no more than 8-10% of the canvas), "
-        f"render BOTH lines in uniform warm off-white (#F4F1EA): a SINGLE-LINE bold cinema-poster serif title reading '{display_game}' on Line 1, "
-        f"and smaller tracked-out warm off-white (#F4F1EA) cinema caps directly underneath reading '{part_label}' on Line 2. "
-        f"Keep the bottom-right corner completely free of text (safe zone for YouTube duration timer)."
+    # Nano Banana natural-prose prompt blocks: Style & Frame -> Subject & Scene -> Composition & Lighting -> Typography & Safe Zone
+    style_block = (
+        f"STYLE & FRAME: Create a gallery-grade 16:9 Illustrated Collector Movie Poster rendered in the expressive sumi-ink, "
+        f"charcoal linework, and selective watercolor wash style of Yoji Shinkawa and Drew Struzan. "
+        f"Frame the canvas cleanly inside a single crisp 26px warm off-white (#F4F1EA) outer collector-poster border (ZERO inner black border lines, #F4F1EA outer edge only)."
     )
+    subject_block = (
+        f"SUBJECT & SCENE: {ref_directive}{femme_directive}"
+    )
+    lighting_comp_block = (
+        f"COMPOSITION & LIGHTING: Compose with {comp_layout}. Fill every corner edge-to-edge inside the #F4F1EA outer border with continuous "
+        f"painted architecture, environment, foliage, atmospheric ink wash, and natural lighting (100% painted interior across all four corners, with natural dark wash blending seamlessly behind the upper-left corner)."
+    )
+    typography_block = (
+        f"TYPOGRAPHY & SAFE ZONE: In the upper-left corner occupying 8-10% of the canvas, painted directly over a natural dark charcoal-indigo watercolor wash "
+        f"(ZERO rectangular boxes, ZERO solid black sticker blobs, ZERO pill tags, and ZERO '4K 60FPS' badges), render TWO lines in uniform warm off-white (#F4F1EA): "
+        f"Line 1 in a single line of bold cinema-poster serif lettering reading '{display_game}', "
+        f"and Line 2 directly beneath in smaller tracked-out warm off-white (#F4F1EA) cinema small-caps reading '{part_label}'. "
+        f"Leave the bottom-right corner calm and completely free of text for the YouTube duration overlay."
+    )
+    return f"{style_block}\n\n{subject_block}\n\n{lighting_comp_block}\n\n{typography_block}"
 
 
 def normalize_collector_poster_border(img: Image.Image, border_width: int = 26) -> Image.Image:
@@ -1437,7 +1444,30 @@ def generate_baked_master_with_gemini(
     max_attempts = max(1, int(os.environ.get("GEMINI_THUMB_MAX_ATTEMPTS", "1")))
     for attempt in range(1, max_attempts + 1):
         prompt = base_prompt
-        if attempt > 1:
+        if attempt > 1 and os.path.exists(out_path):
+            # Nano Banana "Edit, Don't Re-roll": surgically refine the existing image instead of discarding a strong layout
+            feedback_clause = (
+                f" Target fix from self-audit: {last_corrective_feedback}"
+                if last_corrective_feedback
+                else ""
+            )
+            display_game_edit = (
+                "CALL OF DUTY: MODERN WARFARE 4"
+                if "modern warfare 4" in str(game_title or "").lower()
+                else str(game_title or "").upper()
+            )
+            edit_prompt = (
+                f"Edit the provided collector-poster image while keeping its overall painted artwork, pose, lighting, and 16:9 composition intact. "
+                f"Apply these exact targeted fixes: spell '{hero_text}' accurately ({spelled_out}) in uniform warm off-white (#F4F1EA) under '{display_game_edit}' in the upper-left, "
+                f"paint continuous artwork smoothly out to all four corners right up to the single crisp #F4F1EA outer border with zero inner black outline, "
+                f"and leave the bottom-right corner free of text.{feedback_clause}"
+            )
+            try:
+                prev_img = Image.open(out_path).convert("RGB")
+                contents_payload = [prev_img, edit_prompt]
+            except Exception:
+                contents_payload = f"{prompt}\n\nEDIT CORRECTION (Attempt {attempt}): Spell '{hero_text}' ({spelled_out}).{feedback_clause}"
+        elif attempt > 1:
             feedback_clause = (
                 f" CRITICAL VISUAL AUDITOR CORRECTION FROM PREVIOUS ATTEMPT: {last_corrective_feedback}"
                 if last_corrective_feedback
@@ -1447,8 +1477,10 @@ def generate_baked_master_with_gemini(
                 f" CRITICAL SPELLING & FRAME CORRECTION (Attempt {attempt}): Spell '{hero_text}' with 100% exact letters "
                 f"({spelled_out}). Include ZERO inner black border lines and ZERO empty black corner smudges.{feedback_clause}"
             )
-        # Pure text-to-image with ground-truth Art Director brief so Gemini never clones another thumbnail's layout or inner border
-        contents_payload = prompt
+            contents_payload = prompt
+        else:
+            # Pure text-to-image on attempt 1 with Nano Banana natural prose blocks
+            contents_payload = prompt
 
         rate_limited_models = 0
         free_tier_limit_zero = False
