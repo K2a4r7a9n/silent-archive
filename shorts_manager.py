@@ -618,10 +618,12 @@ _DEGRADED_MOMENTS = {
 
 _STYLE_PREFIX_STRIP_RE = re.compile(
     r"^(?:Unedited Chaos|Pure Chaos|Zero Cuts|Watch How|What Happens Seconds Into|Arena Focus|"
-    r"Combat Highlight|High-Speed Pursuit|Boss Clash|Unfiltered Moment|Story Turn|"
+    r"Combat Highlight|High-Speed Pursuit|Boss Clash|Unfiltered Moment|Story Turn|Tactical Raid|"
     r"Rare Ride|Rare Weapon|Hideout Raid|Instant Karma|Hidden Secret|"
+    r"World Soundscape|Pure Ambience|(?:GTA\s*VI\s+|Grand\s*Theft\s*Auto\s*VI\s+)?Ambience|"
     r"Street Encounter|World Encounter|Gameplay Highlight|GTA VI Highlight|The Witcher 3 Highlight|"
-    r"CoD: MW4(?: MP| DMZ)? Highlight|AFK Journey Highlight|Clicky Islands Highlight|PlinkIdle Highlight|"
+    r"(?:CoD:\s*)?MW4(?:\s*(?:MP|DMZ))?\s*(?:Highlight)?|DMZ Highlight|"
+    r"AFK Journey Highlight|Clicky Islands Highlight|PlinkIdle Highlight|"
     r"Grand Theft Auto VI Highlight|Clean Victory)\s*[:—-]\s*",
     flags=re.I,
 )
@@ -641,8 +643,9 @@ def _strip_all_wrappers(raw_txt: str, game_title: str = "", c_date: str = "") ->
     )
     g_pat = "|".join(g_aliases)
     for _ in range(3):
-        s = re.sub(rf"^(?:{g_pat})\s*[:—-]\s*", "", s, flags=re.I).strip()
-        s = re.sub(rf"(?:\s+(?:in\s+)?(?:{g_pat})(?:\s+Push)?\s*|\s*\((?:{g_pat})\)\s*|\s*[|—-]\s*(?:{g_pat})(?:\s+Push)?\s*)$", "", s, flags=re.I).strip()
+        s = re.sub(rf"^(?:{g_pat})(?:\s+Ambience)?\s*[:—-]\s*", "", s, flags=re.I).strip()
+        s = re.sub(rf"(?:\s+(?:in\s+)?(?:{g_pat})(?:\s+(?:Push|Ambience|Soundscape))?\s*|\s*\((?:{g_pat})\)\s*|\s*[|—-]\s*(?:{g_pat})(?:\s+(?:Push|Ambience|Soundscape))?\s*)$", "", s, flags=re.I).strip()
+        s = re.sub(r"\s*[|—-]\s*(?:World\s+)?(?:Ambience|Soundscape)$", "", s, flags=re.I).strip()
         s = _STYLE_PREFIX_STRIP_RE.sub("", s).strip()
         s = re.sub(r"^Watch\s+How\s+", "", s, flags=re.I).strip()
         s = re.sub(r"\s+Plays\s+Out(?:\s+[A-Za-z]+)*$", "", s, flags=re.I).strip()
@@ -670,6 +673,7 @@ def _sanitize_short_moment_text(raw_moment: str, game_title: str = "") -> str:
     s = re.sub(r"\s+\bin\s+4K\b", "", s, flags=re.I)
     s = re.sub(r"\s+#Shorts?\b", "", s, flags=re.I)
     s = re.sub(r"[\[\]]+", "", s)
+    s = re.sub(r"\s+(?:Plays(?:\s+Out)?|to\s+Secure|About\s+Shared|and\s+discussing)$", "", s, flags=re.I)
     s = re.sub(r"\s+", " ", s).strip(" -:,;|—")
     # Never chop after ':' on wrapper/episode subtitles! Only trim overly long gerund tails if ' - ' exists
     if len(s) > 48 and " - " in s:
@@ -701,6 +705,7 @@ def build_varied_short_copy(
     start_sec: int = 0,
     has_live_commentary: bool = False,
     hashtags_str: str = "",
+    is_ambiance: bool = False,
 ) -> dict:
     """
     Generates organically varied, anti-boilerplate YouTube Shorts titles and descriptions
@@ -714,17 +719,20 @@ def build_varied_short_copy(
     gm_full = (game_title or "Gaming").strip()
     gm_short = _short_game_alias(gm_full)
     is_afk = "afk journey" in gm_full.lower()
+    seed_l = str(seed_key or "").lower()
+    is_amb_hint = bool(is_ambiance or "ambience" in seed_l or "ambiance" in seed_l or "ambience" in str(moment_label or "").lower())
     try:
         from channel_router import resolve_target_channel, get_channel_branding_info
-        ch_route = resolve_target_channel(game_title=gm_full, is_short=True)
+        ch_route = resolve_target_channel(game_title=gm_full, is_ambiance=is_amb_hint, is_short=True, filename=str(seed_key or ""))
         ch_key = ch_route.get("channel_key", "main")
         ch_brand = get_channel_branding_info(ch_key)
     except Exception:
-        ch_key = "main"
+        ch_key = "ambience" if is_amb_hint else "main"
         ch_brand = {
             "name": "The Silent Game Archive",
             "handle_or_name": "@thesilentgamearchive",
         }
+    is_amb_short = bool(is_amb_hint or ch_key == "ambience")
     m = _sanitize_short_moment_text(moment_label, gm_full)
     c_date = str(creation_date or "").strip()
     q_badge = str(quality_badge or "").strip() or (
@@ -750,7 +758,21 @@ def build_varied_short_copy(
     }
     cat_hook = cat_openers.get(cat_l, "Gameplay Highlight")
 
-    if is_afk:
+    if is_amb_short:
+        has_colon_in_m = ":" in m
+        raw_amb_pool = [
+            ("amb_01_emdash", f"{m} — {gm_short} Ambience #Shorts"),
+            ("amb_02_pipe", f"{m} | {gm_short} Ambience #Shorts"),
+            ("amb_03_soundscape", f"{m} ({q_short}) | {gm_short} Soundscape #Shorts"),
+            ("amb_04_world", f"World Soundscape: {m} | {gm_short} #Shorts"),
+            ("amb_05_pure", f"Pure Ambience: {m} — {gm_short} #Shorts"),
+            ("amb_06_prefix", f"{gm_short} Ambience: {m} #Shorts"),
+        ]
+        t_pool = [
+            (st_id, txt) for st_id, txt in raw_amb_pool
+            if not (has_colon_in_m and st_id in ("amb_04_world", "amb_05_pure", "amb_06_prefix"))
+        ] or raw_amb_pool[:3]
+    elif is_afk:
         d_tag = f" ({c_date})" if (c_date and c_date.lower() not in m.lower()) else ""
         # Pre-fit AFK moment length so '({c_date}) | AFK Journey #Shorts' NEVER truncates c_date
         max_m_afk = max(20, 90 - len(d_tag) - len(gm_full) - len(" [120FPS] | #Shorts"))
@@ -782,12 +804,27 @@ def build_varied_short_copy(
         ]
         m_low = m.lower()
         first_word = re.split(r"\s+", m_low.strip(), maxsplit=1)[0] if m_low.strip() else ""
+        last_word = re.split(r"\s+", m_low.strip())[-1].strip(".,!?:;)'\"") if m_low.strip() else ""
         starts_gerund = len(first_word) > 4 and first_word.endswith("ing")
+        singular_s_ok = {
+            "chaos", "boss", "bus", "cross", "class", "pass", "gas", "glass", "grass", "press",
+            "fortress", "wilderness", "status", "nexus", "focus", "bonus", "octopus", "campus",
+            "radius", "genius", "virus", "versus", "cactus", "atlas", "canvas", "christmas",
+            "vegas", "texas", "santos", "leonida", "lucia", "moses",
+        }
+        ends_plural_noun = (
+            len(last_word) > 3
+            and last_word.endswith("s")
+            and not last_word.endswith("ss")
+            and last_word not in singular_s_ok
+        )
+        has_colon_in_m = ":" in m
         t_pool = [
             (st_id, txt) for st_id, txt in raw_t_pool
-            if not (st_id == "std_03_scene_in" and (":" in m or "scene" in m_low or starts_gerund or m_low.startswith(("the ", "a ", "an ", "this ", "watch how "))))
-            and not (st_id == "std_05_sideways" and ("goes " in m_low or "wrong" in m_low))
-            and not (st_id == "std_06_wait_turn" and (":" in m or starts_gerund or "goes " in m_low or "plays out" in m_low or "scene" in m_low or m_low.startswith(("watch how ", "this "))))
+            if not (st_id == "std_03_scene_in" and (has_colon_in_m or "scene" in m_low or starts_gerund or m_low.startswith(("the ", "a ", "an ", "this ", "watch how "))))
+            and not (st_id == "std_05_sideways" and (has_colon_in_m or starts_gerund or ends_plural_noun or "goes " in m_low or "wrong" in m_low or m_low.endswith("-")))
+            and not (st_id == "std_06_wait_turn" and (has_colon_in_m or starts_gerund or "goes " in m_low or "plays" in m_low or "unfold" in m_low or "conclude" in m_low or "scene" in m_low or m_low.startswith(("watch how ", "this "))))
+            and not (st_id in ("std_02_game_colon", "std_07_highlight", "std_08_cat_hook", "std_10_zero_cuts") and has_colon_in_m)
         ] or raw_t_pool
 
     rec_t = list(recent_title_styles or [])[-5:]
@@ -976,7 +1013,7 @@ def rebalance_shorts_schedule(base_dir: str = None) -> dict:
             it_ch = "main"
         else:
             it_ch = _rtc_rebal(game_title=it.get("game", ""), is_short=True, filename=fn).get("channel_key", "main")
-        if it.get("video_id") or st in ("published", "uploaded", "quarantined_failed_audit", "skipped_low_energy"):
+        if it.get("video_id") or st in ("published", "uploaded") or str(st).startswith(("quarantined", "skipped")):
             if it.get("video_id") and it.get("release_date"):
                 occupied_by_ch[it_ch].add(it["release_date"])
             locked_items.append(it)
@@ -1515,6 +1552,7 @@ def diversify_queued_shorts_copy(base_dir: str = None) -> dict:
             start_sec=int(float(item.get("parent_timestamp_sec") or 0)),
             has_live_commentary=bool(p_info.get("has_live_commentary")),
             hashtags_str=hashtags_str,
+            is_ambiance=bool(item.get("is_ambiance") or sh_ch_key == "ambience"),
         )
         item["title"] = copy_res["title"]
         item["desc"] = copy_res["desc"]

@@ -3193,10 +3193,12 @@ def _process_video_file_impl(video_path):
     state_machine.transition(game_title, part_num if not is_ambiance else amb_key, "INGESTED", {"file": filename, "dest": dest_filename})
 
     # 0.4 Pre-Edit Speech & Live Commentary Audit (maps every spoken sentence BEFORE any trimming or splicing runs)
+    # Pure No-Commentary default (`FORCE_NO_COMMENTARY_DEFAULT=1` by default): skip live-voice classification
+    # unless explicitly opted back in with `FORCE_NO_COMMENTARY_DEFAULT=0`.
     sp_full = None
     has_live_commentary = False
     live_voice_info = {"has_live_commentary": False, "detection_source": "none"}
-    if not is_ambiance:
+    if not is_ambiance and os.getenv("FORCE_NO_COMMENTARY_DEFAULT", "1") != "1":
         try:
             from audio_mastering import detect_live_voice_commentary, get_video_speech_profile
             live_voice_info = detect_live_voice_commentary(video_path, game_title=game_title)
@@ -3921,9 +3923,9 @@ def _process_video_file_impl(video_path):
 
     state_machine.transition(game_title, amb_key if is_ambiance else part_num, "VISION_EXTRACTED", {"subtitle": subtitle, "chapters": len(chapters) if chapters else 0})
 
-    # Pure No-Commentary default moving forward (keeps existing live-comms clips intact unless FORCE_NO_COMMENTARY_DEFAULT=1)
+    # Pure No-Commentary default moving forward (keeps existing live-comms clips intact unless opted out via FORCE_NO_COMMENTARY_DEFAULT=0)
     commentary_policy = "no_commentary_default"
-    if os.getenv("FORCE_NO_COMMENTARY_DEFAULT", "0") == "1":
+    if os.getenv("FORCE_NO_COMMENTARY_DEFAULT", "1") == "1":
         has_live_commentary = False
     elif not has_live_commentary and not is_ambiance:
         try:
@@ -4417,7 +4419,7 @@ def _process_video_file_impl(video_path):
                 f"removed={shield_res.get('music_seconds_removed', 0.0)}s | "
                 f"tracks={shield_res.get('recognized_tracks') or []}"
             )
-            if shield_res.get("status") == "cleaned" and not is_ambiance:
+            if shield_res.get("status") == "cleaned" and not is_ambiance and os.getenv("FORCE_NO_COMMENTARY_DEFAULT", "1") != "1":
                 if not (sp_full and sp_full.get("is_full_timeline") and has_live_commentary):
                     from audio_mastering import get_video_speech_profile
                     sp_full = get_video_speech_profile(working_path, game_title=game_title, full_timeline=True)
