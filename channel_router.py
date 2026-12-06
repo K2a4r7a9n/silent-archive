@@ -23,6 +23,28 @@ DEFAULT_CHANNELS_CONFIG_PATH = os.path.join(BASE_DIR, "config", "channels.json")
 DEFAULT_CHANNEL_PLAYLISTS_PATH = os.path.join(BASE_DIR, "config", "channel_playlists_by_channel.json")
 SILENT_ARCHIVE_CHANNEL_ID = "UCGZKYQYDbCg-xtUVYyShO-A"
 
+# 3-GCP-Project Split + Cross-Project Spillover Order:
+# P1 (client_secret.json) -> primary owner: main
+# P2 (client_secret_secondary.json) -> primary owner: ambience
+# P3 (client_secret_3.json) -> primary owner: mobile
+CHANNEL_PRIMARY_TOKENS = {
+    "main": "token.json",
+    "ambience": "token_ambience_secondary.json",
+    "mobile": "token_mobile_3.json",
+}
+
+CHANNEL_CANONICAL_TOKEN_ORDER = {
+    "main": ["token.json", "token_secondary.json", "token_3.json"],
+    "ambience": ["token_ambience_secondary.json", "token_ambience_3.json", "token_ambience.json"],
+    "mobile": ["token_mobile_3.json", "token_mobile_secondary.json", "token_mobile.json"],
+}
+
+PROJECT_PRIMARY_OWNER_MAP = {
+    "client_secret.json": "main",
+    "client_secret_secondary.json": "ambience",
+    "client_secret_3.json": "mobile",
+}
+
 MOBILE_GAME_KEYWORDS = (
     "afk journey",
     "afk_journey",
@@ -57,7 +79,7 @@ def _default_channels_payload() -> dict:
             "ambience": {
                 "name": "The Silent Ambience Archive",
                 "channel_id": None,
-                "tokens": ["token_ambience.json"],
+                "tokens": ["token_ambience_secondary.json", "token_ambience_3.json", "token_ambience.json"],
                 "enabled": False,
                 "hold_until_authorized": True,
                 "default_no_commentary": True,
@@ -65,7 +87,7 @@ def _default_channels_payload() -> dict:
             "mobile": {
                 "name": "The Silent Mobile Archive",
                 "channel_id": None,
-                "tokens": ["token_mobile.json"],
+                "tokens": ["token_mobile_3.json", "token_mobile_secondary.json", "token_mobile.json"],
                 "enabled": False,
                 "hold_until_authorized": True,
                 "default_no_commentary": True,
@@ -110,20 +132,59 @@ def _resolve_existing_token(tokens: list, base_dir: str) -> Optional[str]:
 def get_channel_token_candidates(channel_key: str = "main", config_path: Optional[str] = None, base_dir: Optional[str] = None) -> list:
     """Returns ordered existing OAuth token filenames for a target channel (`main`, `mobile`, `ambience`)."""
     eff_base = base_dir or BASE_DIR
+    ch_norm = channel_key or "main"
     cfg = load_channels_config(config_path=config_path)
-    ch_cfg = (cfg.get("channels") or {}).get(channel_key or "main") or {}
-    raw_tokens = ch_cfg.get("tokens") or ch_cfg.get("token_files") or (["token.json"] if (channel_key or "main") == "main" else [])
+    ch_cfg = (cfg.get("channels") or {}).get(ch_norm) or {}
+    canonical = CHANNEL_CANONICAL_TOKEN_ORDER.get(ch_norm, [])
+    raw_tokens = list(ch_cfg.get("tokens") or ch_cfg.get("token_files") or (["token.json"] if ch_norm == "main" else []))
+    for ct in canonical:
+        if ct not in raw_tokens:
+            raw_tokens.append(ct)
     found = []
     for tok_name in raw_tokens:
         t_str = str(tok_name or "").strip()
-        if not t_str:
+        if not t_str or t_str in found:
             continue
         t_path = t_str if os.path.isabs(t_str) else os.path.join(eff_base, t_str)
         if os.path.exists(t_path) and os.path.isfile(t_path):
             found.append(t_str)
-    if not found and (channel_key or "main") == "main":
+    if not found and ch_norm == "main":
         found = ["token.json"]
     return found
+
+
+def get_token_primary_owner(token_name: str, base_dir: Optional[str] = None) -> Optional[str]:
+    """
+    Returns which channel (`main`, `ambience`, `mobile`) is the designated primary owner
+    of the GCP OAuth project behind `token_name`, so spillover logic preserves a fair-share reserve.
+    """
+    eff_base = base_dir or BASE_DIR
+    t_base = os.path.basename(str(token_name or "").strip())
+    if not t_base:
+        return None
+    # Fast filename suffix convention
+    if "_secondary" in t_base:
+        return "ambience"
+    if "_3" in t_base:
+        return "mobile"
+    if t_base in ("token.json", "token_ambience.json", "token_mobile.json"):
+        return "main"
+    # Fallback: match client_id against client_secret*.json
+    tok_p = os.path.join(eff_base, t_base)
+    if os.path.exists(tok_p):
+        try:
+            tok_cid = str((json.load(open(tok_p, "r", encoding="utf-8")) or {}).get("client_id") or "").strip()
+            if tok_cid:
+                for sec_fn, owner_ch in PROJECT_PRIMARY_OWNER_MAP.items():
+                    sec_p = os.path.join(eff_base, sec_fn)
+                    if os.path.exists(sec_p):
+                        sec_d = json.load(open(sec_p, "r", encoding="utf-8")) or {}
+                        inner = sec_d.get("installed") or sec_d.get("web") or sec_d
+                        if str(inner.get("client_id") or "").strip() == tok_cid:
+                            return owner_ch
+        except Exception:
+            pass
+    return None
 
 
 def resolve_target_channel(
@@ -226,10 +287,17 @@ def bind_channel_metadata(
     entry["name"] = str(channel_name or entry.get("name") or channel_key).strip()
     entry["channel_id"] = str(channel_id or "").strip()
     if token_filename:
-        tok_list = [str(token_filename)] + [
-            t for t in (entry.get("tokens") or []) if str(t) != str(token_filename)
-        ]
-        entry["tokens"] = tok_list
+        tok_s = str(token_filename)
+        existing_list = [str(t) for t in (entry.get("tokens") or []) if str(t) != tok_s]
+        canon = CHANNEL_CANONICAL_TOKEN_ORDER.get(channel_key, [])
+        if canon:
+            merged = list(canon)
+            for t in [tok_s] + existing_list:
+                if t not in merged:
+                    merged.append(t)
+            entry["tokens"] = merged
+        else:
+            entry["tokens"] = [tok_s] + existing_list
     entry["enabled"] = bool(entry["channel_id"])
     entry["hold_until_authorized"] = False
     channels[channel_key] = entry

@@ -157,25 +157,51 @@ def discover_token_files(base_dir=None, only_valid=True):
     return [ordered[0]] if ordered else ["token.json"]
 
 
-def _get_token_client_id(token_name):
-    t_path = os.path.join(BASE_DIR, token_name)
+def discover_all_channel_tokens(base_dir=None, only_valid=True):
+    """Unions `main` tokens with all channel tokens configured in `config/channels.json`."""
+    bdir = base_dir or BASE_DIR
+    ordered = list(discover_token_files(base_dir=bdir, only_valid=False))
+    try:
+        from channel_router import CHANNEL_CANONICAL_TOKEN_ORDER, load_channels_config
+        cfg = load_channels_config(config_path=os.path.join(bdir, "config", "channels.json"))
+        for ch_k, ch_d in (cfg.get("channels") or {}).items():
+            for tn in list(ch_d.get("tokens") or []) + list(CHANNEL_CANONICAL_TOKEN_ORDER.get(ch_k, [])):
+                t_b = os.path.basename(str(tn or "").strip())
+                if t_b and t_b not in ordered and os.path.exists(os.path.join(bdir, t_b)):
+                    ordered.append(t_b)
+    except Exception:
+        pass
+    for p in sorted(glob.glob(os.path.join(bdir, "token_*.json"))):
+        bn = os.path.basename(p)
+        if bn not in ordered:
+            ordered.append(bn)
+    if not only_valid:
+        return ordered
+    usable = [tn for tn in ordered if _is_token_usable(os.path.join(bdir, tn))]
+    return usable or ordered
+
+
+def _get_token_client_id(token_name, base_dir=None):
+    bdir = base_dir or BASE_DIR
+    t_path = token_name if os.path.isabs(str(token_name or "")) else os.path.join(bdir, str(token_name or ""))
     if os.path.exists(t_path):
         try:
             with open(t_path) as f:
-                return json.load(f).get("client_id") or token_name
+                return json.load(f).get("client_id") or os.path.basename(t_path)
         except Exception:
             pass
     return token_name
 
 
 class QuotaLedger:
-    def __init__(self, ledger_file=None):
+    def __init__(self, ledger_file=None, base_dir=None):
         self.ledger_file = ledger_file or LEDGER_FILE
+        self.base_dir = base_dir or (os.path.dirname(os.path.abspath(self.ledger_file)) if ledger_file else BASE_DIR)
         self.data = self._load()
 
     def _load(self):
         today_pt = datetime.now(PACIFIC_TZ).strftime("%Y-%m-%d")
-        discovered = discover_token_files()
+        discovered = discover_all_channel_tokens(base_dir=self.base_dir)
         content = None
         if os.path.exists(self.ledger_file):
             try:
@@ -190,11 +216,28 @@ class QuotaLedger:
             content = {"date_pt": today_pt, "tokens": {}}
 
         tokens_dict = content.setdefault("tokens", {})
+        # Inherit exact shared-project quota if a new token for an already-used client_id is added mid-day
+        cid_state = {}
+        for existing_tn, existing_d in tokens_dict.items():
+            if not isinstance(existing_d, dict):
+                continue
+            cid = _get_token_client_id(existing_tn, base_dir=self.base_dir)
+            if cid and (cid not in cid_state or int(existing_d.get("units_used", 0) or 0) > int(cid_state[cid].get("units_used", 0) or 0)):
+                cid_state[cid] = existing_d
+
         for t_name in discovered:
-            tokens_dict.setdefault(
-                t_name,
-                {"units_used": 0, "remaining": DAILY_QUOTA_LIMIT, "operations": []},
-            )
+            if t_name not in tokens_dict:
+                cid = _get_token_client_id(t_name, base_dir=self.base_dir)
+                sib = cid_state.get(cid)
+                if sib:
+                    tokens_dict[t_name] = {
+                        "units_used": int(sib.get("units_used", 0) or 0),
+                        "remaining": int(sib.get("remaining", DAILY_QUOTA_LIMIT)),
+                        "operations": list(sib.get("operations") or []),
+                        **({"upload_exhausted": True} if sib.get("upload_exhausted") else {}),
+                    }
+                else:
+                    tokens_dict[t_name] = {"units_used": 0, "remaining": DAILY_QUOTA_LIMIT, "operations": []}
         return content
 
     def _save(self):
@@ -202,10 +245,10 @@ class QuotaLedger:
             json.dump(self.data, f, indent=2)
 
     def _matching_tokens(self, token_name):
-        target_cid = _get_token_client_id(token_name)
+        target_cid = _get_token_client_id(token_name, base_dir=self.base_dir)
         matching_tokens = {token_name}
-        for candidate in discover_token_files():
-            if _get_token_client_id(candidate) == target_cid:
+        for candidate in discover_all_channel_tokens(base_dir=self.base_dir, only_valid=False):
+            if _get_token_client_id(candidate, base_dir=self.base_dir) == target_cid:
                 matching_tokens.add(candidate)
         return matching_tokens
 
@@ -355,6 +398,120 @@ class QuotaLedger:
 
         chosen = self.get_best_token(operation=operation)
         return chosen, rem_map.get(chosen, 0) if chosen else 0
+
+    def _channel_has_pending_uploads(self, owner_ch: str) -> bool:
+        """Checks whether `owner_ch` currently has unuploaded ready packages or queued Shorts."""
+        from channel_router import resolve_target_channel
+        qdir = os.path.join(self.base_dir, "upload_queue")
+        if os.path.exists(qdir):
+            for qf in os.listdir(qdir):
+                if qf.startswith("package_") and qf.endswith(".json"):
+                    try:
+                        qd = json.load(open(os.path.join(qdir, qf)))
+                        if qd.get("status") == "ready_for_upload" and not qd.get("youtube_video_id"):
+                            ch_k = qd.get("target_channel_key") or resolve_target_channel(
+                                game_title=qd.get("game_title", ""),
+                                is_ambiance=bool(qd.get("is_ambiance")),
+                                filename=qf,
+                            ).get("channel_key", "main")
+                            if ch_k == owner_ch:
+                                return True
+                    except Exception:
+                        pass
+        s_path = os.path.join(self.base_dir, "shorts_schedule.json")
+        if os.path.exists(s_path):
+            try:
+                sd = json.load(open(s_path))
+                for sh in sd.get("scheduled_shorts", []):
+                    if sh.get("status") == "ready_for_upload" and not sh.get("video_id"):
+                        sh_ch = sh.get("target_channel_key") or resolve_target_channel(
+                            game_title=sh.get("game", ""),
+                            is_short=True,
+                            filename=sh.get("file", ""),
+                        ).get("channel_key", "main")
+                        if sh_ch == owner_ch:
+                            return True
+            except Exception:
+                pass
+        return False
+
+    def select_token_for_channel(
+        self,
+        channel_key: str = "main",
+        operation: str = "upload",
+        min_units: int = None,
+        preferred_token: str = None,
+        owner_has_pending_fn=None,
+        config_path: str = None,
+    ) -> tuple:
+        """
+        Primary-first + Smart Spillover OAuth token selector for (`main`, `ambience`, `mobile`):
+        - Pass 1: Picks `channel_key`'s own dedicated primary GCP project first (zero reserve hold).
+        - Pass 2: If its primary project is exhausted/low, dips into other GCP projects' spare quota
+          while preserving a `1,650`-unit upload reserve for any primary owner that currently has pending uploads.
+        Returns `(token_filename_or_None, remaining_units)`.
+        """
+        from channel_router import get_channel_token_candidates, get_token_primary_owner
+
+        ch_norm = str(channel_key or "main").strip().lower() or "main"
+        min_upload = OPERATION_COSTS["upload"] + THUMBNAIL_RESERVE_UNITS  # 1650
+        needed = int(min_units) if min_units is not None else (min_upload if operation == "upload" else OPERATION_COSTS.get(operation, 1))
+        candidates = get_channel_token_candidates(ch_norm, config_path=config_path, base_dir=self.base_dir)
+        valid_candidates = [t for t in candidates if _is_token_usable(os.path.join(self.base_dir, t))]
+        if not valid_candidates:
+            valid_candidates = list(candidates)
+        if preferred_token and preferred_token in valid_candidates:
+            valid_candidates = [preferred_token] + [t for t in valid_candidates if t != preferred_token]
+
+        def _rem_for(t_name: str) -> int:
+            entry = self.data.get("tokens", {}).get(t_name)
+            if isinstance(entry, dict) and "remaining" in entry:
+                return int(entry["remaining"])
+            # Inherit from sibling sharing the same client_id if present
+            cid = _get_token_client_id(t_name, base_dir=self.base_dir)
+            for sib_t, sib_d in (self.data.get("tokens") or {}).items():
+                if isinstance(sib_d, dict) and _get_token_client_id(sib_t, base_dir=self.base_dir) == cid:
+                    return int(sib_d.get("remaining", DAILY_QUOTA_LIMIT))
+            return DAILY_QUOTA_LIMIT
+
+        # Partition into own-primary vs spillover candidates
+        own_primary = []
+        spillover = []
+        for t in valid_candidates:
+            owner_ch = get_token_primary_owner(t, base_dir=self.base_dir)
+            if owner_ch == ch_norm or (len(valid_candidates) == 1 and owner_ch is None):
+                own_primary.append(t)
+            else:
+                spillover.append((t, owner_ch))
+
+        # Pass 1: Own primary GCP project first
+        best_rem = 0
+        for t in own_primary:
+            rem = _rem_for(t)
+            best_rem = max(best_rem, rem)
+            if operation == "upload" and self._is_upload_exhausted(t):
+                continue
+            if rem >= needed:
+                return t, rem
+
+        # Pass 2: Spillover into other GCP projects while protecting 1,650 units if owner has queued work
+        pending_check = owner_has_pending_fn or self._channel_has_pending_uploads
+        for t, owner_ch in spillover:
+            rem = _rem_for(t)
+            best_rem = max(best_rem, rem)
+            if operation == "upload" and self._is_upload_exhausted(t):
+                continue
+            reserve = 0
+            if owner_ch and owner_ch != ch_norm and operation == "upload":
+                try:
+                    if pending_check(owner_ch):
+                        reserve = min_upload
+                except Exception:
+                    reserve = 0
+            if rem - needed >= reserve:
+                return t, rem
+
+        return None, best_rem
 
 
 if __name__ == "__main__":

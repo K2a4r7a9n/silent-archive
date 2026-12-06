@@ -51,5 +51,6 @@ flowchart TD
    python3.11 test_pipeline_invariants.py
    ```
    and reload `launchctl kickstart -k gui/$(id -u)/com.silentarchive.folderwatcher` whenever watcher/pipeline modules change.
+9. **Outside-Perspective Growth & Packaging Audit**: Always evaluate from a cold viewer and strategist perspective (`analytics_optimizer.build_outside_perspective_watchlist` / `weekly_channel_brief.md`): track `30s` retention, Search AVD, `subs/1k`, Shorts category performance, live Thumbnail A/B test outcomes, 3-project auth isolation, and upcoming title/filler/policy hygiene rather than shipping raw upload volume blindly.
 
 Authoritative specification: [CHANNEL_PIPELINE_STANDARDS.md](CHANNEL_PIPELINE_STANDARDS.md).

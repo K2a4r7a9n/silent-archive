@@ -60,6 +60,38 @@ CHANNEL_AUTH_SPECS = {
         "default_port": 8085,
         "require_main_id": False,
     },
+    "ambience_secondary": {
+        "router_key": "ambience",
+        "secret_file": "client_secret_secondary.json",
+        "token_file": "token_ambience_secondary.json",
+        "verifier_file": ".oauth_verifier_ambience_secondary.txt",
+        "default_port": 8086,
+        "require_main_id": False,
+    },
+    "ambience_3": {
+        "router_key": "ambience",
+        "secret_file": "client_secret_3.json",
+        "token_file": "token_ambience_3.json",
+        "verifier_file": ".oauth_verifier_ambience_3.txt",
+        "default_port": 8087,
+        "require_main_id": False,
+    },
+    "mobile_3": {
+        "router_key": "mobile",
+        "secret_file": "client_secret_3.json",
+        "token_file": "token_mobile_3.json",
+        "verifier_file": ".oauth_verifier_mobile_3.txt",
+        "default_port": 8088,
+        "require_main_id": False,
+    },
+    "mobile_secondary": {
+        "router_key": "mobile",
+        "secret_file": "client_secret_secondary.json",
+        "token_file": "token_mobile_secondary.json",
+        "verifier_file": ".oauth_verifier_mobile_secondary.txt",
+        "default_port": 8089,
+        "require_main_id": False,
+    },
     "main": {
         "router_key": "main",
         "secret_file": "client_secret.json",
@@ -132,16 +164,26 @@ def _active_listener_url(channel_name: str, port: int):
 
 
 def print_status() -> int:
+    from channel_router import get_token_primary_owner
+    from quota_ledger import QuotaLedger
+
     cfg = load_channels_config()
     channels = cfg.get("channels") or {}
-    print("=== SILENT ARCHIVE MULTI-CHANNEL AUTH STATUS ===")
+    ledger = QuotaLedger()
+    print("=== SILENT ARCHIVE MULTI-CHANNEL AUTH & 3-PROJECT QUOTA STATUS ===")
     for k in ("main", "ambience", "mobile"):
         ent = channels.get(k) or {}
         ready, reason = is_channel_ready_for_upload(k)
         toks = []
         for t in ent.get("tokens") or []:
             exists = os.path.exists(os.path.join(BASE_DIR, t))
-            toks.append(f"{t}:{'present' if exists else 'missing'}")
+            if exists:
+                owner = get_token_primary_owner(t, base_dir=BASE_DIR) or "?"
+                role = "PRIMARY" if owner == k else f"spillover:{owner}"
+                rem = ledger.data.get("tokens", {}).get(t, {}).get("remaining", 10000)
+                toks.append(f"{t}({role},{rem}u)")
+            else:
+                toks.append(f"{t}:missing")
         print(
             f"  [{k}] name={ent.get('name')!r} | channel_id={ent.get('channel_id') or 'UNBOUND'} "
             f"| ready={ready} ({reason}) | tokens=[{', '.join(toks)}]"

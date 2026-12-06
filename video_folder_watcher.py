@@ -5447,9 +5447,19 @@ def process_staged_package(pkg_path):
     ledger = QuotaLedger()
     try:
         if target_ch_key != "main":
-            tok_p = ch_route.get("resolved_token_path")
+            selected_ch_tok, active_remaining = ledger.select_token_for_channel(target_ch_key, "upload")
+            tok_p = (
+                os.path.join(BASE_DIR, selected_ch_tok)
+                if selected_ch_tok else ch_route.get("resolved_token_path")
+            )
+            if not selected_ch_tok or active_remaining < 1650:
+                all_rems = {k: v.get("remaining", 0) for k, v in ledger.data.get("tokens", {}).items()}
+                logger.info(
+                    f"⏸️ [MULTI-CHANNEL QUOTA HOLD] Holding {game_title} Part {part_num} for '{ch_route.get('name')}' — "
+                    f"all candidate projects (< 1650 units, rem={all_rems}) until spillover frees up or 08:00 UTC reset."
+                )
+                return False
             ACTIVE_TOKEN_NAME = os.path.basename(tok_p)
-            active_remaining = ledger.data.get("tokens", {}).get(ACTIVE_TOKEN_NAME, {}).get("remaining", 10000)
             yt = get_authenticated_service(preferred_token=tok_p, expected_channel_id=ch_route.get("channel_id"))
             verify_target_channel(
                 yt,
@@ -5482,11 +5492,11 @@ def process_staged_package(pkg_path):
                 except Exception as lu_err:
                     logger.debug(f"longUploadsStatus check note for {target_ch_key}: {lu_err}")
         else:
-            selected_tok, active_remaining = ledger.select_token("upload", preferred_token=ACTIVE_TOKEN_NAME)
+            selected_tok, active_remaining = ledger.select_token_for_channel("main", "upload", preferred_token=ACTIVE_TOKEN_NAME)
             if not selected_tok or active_remaining < 1650:
                 all_rems = {k: v.get("remaining", 0) for k, v in ledger.data.get("tokens", {}).items()}
                 logger.warning(
-                    f"🛑 [QUOTA CIRCUIT BREAKER] All tokens exhausted ({all_rems}) (< 1650 required for video insert). "
+                    f"🛑 [QUOTA CIRCUIT BREAKER] All main/spillover tokens exhausted ({all_rems}) (< 1650 required for video insert). "
                     f"Holding queue until next daily reset at 08:00 UTC."
                 )
                 send_macos_notification(
@@ -6555,23 +6565,20 @@ def upload_pending_shorts_from_queue(max_uploads=2):
             logger.info("⏳ Holding extra Main Short upload while urgent/queued long-form episodes take priority.")
             continue
 
-        # Check quota across all discovered tokens (if daily Short floor not yet met on channel, need 1650 units; otherwise preserve 3300)
+        # Check primary + smart spillover quota across all 3 GCP projects for this Short's channel
         ch_uploaded_today = int(by_channel.get(sh_ch_key, 0))
         min_short_units = 1650 if ch_uploaded_today < reserved_daily_floor else 3300
-        from quota_ledger import discover_token_files
-        if sh_ch_key != "main":
-            chosen_token = os.path.basename(sh_ch.get("resolved_token_path"))
-        else:
-            chosen_token = None
-            for t_cand in discover_token_files(BASE_DIR):
-                t_rem = ledger.data.get("tokens", {}).get(t_cand, {}).get("remaining", 10000)
-                if t_rem >= min_short_units and not ledger._is_upload_exhausted(t_cand):
-                    chosen_token = t_cand
-                    break
+        chosen_token, _ = ledger.select_token_for_channel(
+            sh_ch_key,
+            operation="upload",
+            min_units=min_short_units,
+        )
 
         if not chosen_token:
-            logger.info("⏳ Holding pending Short upload to reserve quota for long-form episodes.")
-            break
+            logger.info(f"⏳ Holding pending {sh_ch_key} Short upload to reserve quota across projects.")
+            if sh_ch_key == "main":
+                break
+            continue
 
         try:
             yt = get_authenticated_service(
@@ -7687,10 +7694,10 @@ def run_watcher_loop():
                     except Exception as sh_pre_err:
                         logger.warning(f"Priority daily Short upload check note: {sh_pre_err}")
 
-                # Check quota upfront across ALL discovered tokens (also allow non-main staged packages to proceed independently)
+                # Check quota upfront per target channel (each channel uses primary + spillover independently)
                 from channel_router import resolve_target_channel as _rtc_loop
                 _q_ledger = QuotaLedger()
-                _, _best_rem_for_upload = _q_ledger.select_token("upload")
+                _, _best_rem_for_upload = _q_ledger.select_token_for_channel("main", "upload")
                 has_non_main_staged = any(
                     (pdata.get("target_channel_key") or _rtc_loop(game_title=pdata.get("game_title") or "", is_ambiance=bool(pdata.get("is_ambiance"))).get("channel_key", "main")) != "main"
                     for _, _, _, pdata in staged_candidates
@@ -7740,6 +7747,8 @@ def run_watcher_loop():
                                 continue
                             if pkg_ch_k == "main" and _best_rem_for_upload < 1650:
                                 continue
+                            if pkg_ch_k != "main" and _q_ledger.select_token_for_channel(pkg_ch_k, "upload")[1] < 1650:
+                                continue
                             logger.info(f"📤 [STAGED PACKAGE DETECTED] Found complete staged package: {qf}. Processing upload...")
                             write_heartbeat(status=f"UPLOADING_STAGED: {qf}", current_file=qf)
                             upload_ok = process_staged_package(qp)
@@ -7750,8 +7759,8 @@ def run_watcher_loop():
                                 if _read_queue_cooldown(".yt_upload_cooldown.json") > 0:
                                     break
                                 _q_ledger = QuotaLedger()
-                                _, _rem_chk = _q_ledger.select_token("upload")
-                                if _rem_chk < 1650:
+                                _, _best_rem_for_upload = _q_ledger.select_token_for_channel("main", "upload")
+                                if _best_rem_for_upload < 1650 and not has_non_main_staged:
                                     break
                         except OSError as ose:
                             if getattr(ose, "errno", None) == 11:
@@ -7788,7 +7797,8 @@ def run_watcher_loop():
                                 if cap_ready:
                                     ch_cfg = load_channels_config().get("channels", {}).get(cap_ch, {})
                                     cap_cid = str(ch_cfg.get("channel_id") or "").strip()
-                                    cap_tok_rel = str(ch_cfg.get("token_file") or ((ch_cfg.get("tokens") or [""])[0])).strip()
+                                    cap_tok_cand, _cap_rem = _cap_ledger.select_token_for_channel(cap_ch, "upload_caption")
+                                    cap_tok_rel = cap_tok_cand or str(ch_cfg.get("token_file") or ((ch_cfg.get("tokens") or [""])[0])).strip()
                                     cap_tok_path = cap_tok_rel if os.path.isabs(cap_tok_rel) else os.path.join(BASE_DIR, cap_tok_rel)
                                     if cap_tok_rel and os.path.exists(cap_tok_path):
                                         tok_use = os.path.basename(cap_tok_path)
@@ -7796,7 +7806,7 @@ def run_watcher_loop():
                             else:
                                 stranded_tok, _ = _cap_ledger.select_token("stranded_caption")
                                 if stranded_tok or ready_staged_count == 0:
-                                    tok_use = stranded_tok or _cap_ledger.select_token("upload_caption")[0]
+                                    tok_use = stranded_tok or _cap_ledger.select_token_for_channel("main", "upload_caption")[0]
                                     if tok_use:
                                         yt_cap = get_authenticated_service(preferred_token=os.path.join(BASE_DIR, tok_use))
 

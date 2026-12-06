@@ -19,6 +19,8 @@
       "handle": "@thesilentambiencearchive",
       "channel_id": "UC-sSy5W8LmSA9t0TpMncidQ",
       "tokens": [
+        "token_ambience_secondary.json",
+        "token_ambience_3.json",
         "token_ambience.json"
       ],
       "enabled": true,
@@ -31,6 +33,8 @@
       "handle": "@thesilentmobilearchive",
       "channel_id": "UCq_SQi47_e2wLNxPuiqfiXQ",
       "tokens": [
+        "token_mobile_3.json",
+        "token_mobile_secondary.json",
         "token_mobile.json"
       ],
       "enabled": true,

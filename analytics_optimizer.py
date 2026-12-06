@@ -15,6 +15,7 @@ OFFICIAL_CHANNEL_ID = "UCGZKYQYDbCg-xtUVYyShO-A"
 REPORT_FILE = os.path.join(BASE_DIR, "analytics_performance_report.json")
 GROWTH_SIGNALS_FILE = os.path.join(BASE_DIR, "channel_growth_signals.json")
 WEEKLY_BRIEF_FILE = os.path.join(BASE_DIR, "weekly_channel_brief.md")
+OUTSIDE_PERSPECTIVE_HISTORY_FILE = os.path.join(BASE_DIR, "logs", "outside_perspective_history.json")
 
 def get_services():
     services = []
@@ -956,6 +957,209 @@ def compute_peak_publish_hours_ny(video_stats: list) -> list:
     return [x[2] for x in scored]
 
 
+def build_outside_perspective_watchlist(report: dict, signals: dict = None, base_dir: str = None) -> dict:
+    """
+    Cold-viewer & strategist watchlist evaluating the metrics and risks that actually move
+    CTR, 30s retention, and subscriber conversion:
+    - Baselines (2026-12-05): avg_30s_retention_pct (25.2% -> >=45%), yt_search_avd_sec (28s -> >=60s),
+      subs_per_1k_views (0.86 -> >=4.0).
+    - Shorts performance by moment_category (unique_car, combat, chase, etc.).
+    - Active Studio Thumbnail Test & Compare A/B tests + CTR watchdog swaps.
+    - 3-Channel Auth Isolation (dedicated GCP projects) & Ambience long-upload SMS hold status.
+    - Queued long-form & Shorts title/demonetization/filler hygiene scan.
+    Persists daily snapshots (up to 52 entries) in `logs/outside_perspective_history.json`.
+    """
+    from datetime import datetime, timezone
+    import glob as _glob
+
+    bdir = base_dir or BASE_DIR
+    sig = signals or {}
+    now_iso = datetime.now(timezone.utc).isoformat()
+    today_str = now_iso[:10]
+
+    # 1. Core cold-viewer funnel metrics vs baselines
+    avg_30s = sig.get("avg_30s_retention_pct")
+    if avg_30s is None:
+        curves = report.get("retention_autopsy_curves") or {}
+        vals = [float(c.get("ret_30s_proxy_pct", 0.0)) for c in curves.values() if c.get("ret_30s_proxy_pct")]
+        avg_30s = round(sum(vals) / len(vals), 1) if vals else None
+    subs_per_1k = sig.get("subs_per_1k_views")
+    if subs_per_1k is None:
+        st = report.get("channel_stats") or {}
+        tv = max(1, int(st.get("viewCount") or (report.get("analytics_v2_channel_totals") or {}).get("views") or 0))
+        ts = int(st.get("subscriberCount") or 0)
+        subs_per_1k = round((ts / float(tv)) * 1000.0, 2)
+
+    traffic = report.get("analytics_v2_traffic_sources") or []
+    t_map = {str(row.get("source") or ""): row for row in traffic if isinstance(row, dict)}
+    yt_search_avd = int(round(float((t_map.get("YT_SEARCH") or {}).get("avd_sec") or 0)))
+    related_watch_mins = int(round(float((t_map.get("RELATED_VIDEO") or {}).get("watch_minutes") or 0)))
+    shorts_avg_pct = round(float((t_map.get("SHORTS") or {}).get("retention_pct") or 0.0), 1)
+
+    metrics = {
+        "avg_30s_retention_pct": {"current": avg_30s, "baseline": 25.2, "target": 45.0},
+        "yt_search_avd_sec": {"current": yt_search_avd, "baseline": 28, "target": 60},
+        "subs_per_1k_views": {"current": subs_per_1k, "baseline": 0.86, "target": 4.0},
+        "related_video_watch_mins": {"current": related_watch_mins, "baseline": 8603},
+        "shorts_retention_pct": {"current": shorts_avg_pct, "baseline": 55.3, "target": 85.0},
+    }
+
+    # 2. Shorts category performance (joining shorts_schedule.json with report video stats)
+    vid_perf = {}
+    for bucket_k in ("top_videos_by_views", "top_videos_by_watch_time", "top_videos_by_velocity", "video_stats"):
+        for vrow in (report.get(bucket_k) or []):
+            if isinstance(vrow, dict) and vrow.get("video_id"):
+                vid_perf[vrow["video_id"]] = vrow
+    cat_agg = {}
+    sched_p = os.path.join(bdir, "shorts_schedule.json")
+    if os.path.exists(sched_p):
+        try:
+            s_items = (json.load(open(sched_p)) or {}).get("scheduled_shorts", [])
+            for sh in s_items:
+                vid = sh.get("video_id")
+                cat = str(sh.get("moment_category") or sh.get("category") or "uncategorized").strip()
+                vp = vid_perf.get(vid) if vid else None
+                if vp:
+                    ent = cat_agg.setdefault(cat, {"videos": 0, "views": 0, "watch_minutes": 0.0})
+                    ent["videos"] += 1
+                    ent["views"] += int(vp.get("views") or 0)
+                    ent["watch_minutes"] = round(ent["watch_minutes"] + float(vp.get("watch_minutes") or 0.0), 1)
+        except Exception:
+            pass
+
+    # 3. Active Studio Thumbnail Test & Compare A/B tests + CTR watchdog swaps
+    ab_test_count = 0
+    ab_test_ids = []
+    qdir = os.path.join(bdir, "upload_queue")
+    if os.path.exists(qdir):
+        for pf in _glob.glob(os.path.join(qdir, "package_*.json")):
+            try:
+                pd = json.load(open(pf))
+                if pd.get("studio_ab_test_enabled"):
+                    ab_test_count += 1
+                    if pd.get("youtube_video_id"):
+                        ab_test_ids.append(pd["youtube_video_id"])
+            except Exception:
+                pass
+    ctr_swaps = 0
+    ctr_p = os.path.join(bdir, "ctr_watchdog_state.json")
+    if os.path.exists(ctr_p):
+        try:
+            ctr_swaps = len((json.load(open(ctr_p)) or {}).get("swapped_videos") or [])
+        except Exception:
+            pass
+
+    # 4. 3-Channel Auth Isolation & Manual Unlock Status
+    amb_primary_ready = os.path.exists(os.path.join(bdir, "token_ambience_secondary.json"))
+    mob_primary_ready = os.path.exists(os.path.join(bdir, "token_mobile_3.json"))
+    amb_sms_hold = False
+    amb_cool_p = os.path.join(qdir, ".yt_longupload_cooldown_ambience.json")
+    if os.path.exists(amb_cool_p):
+        try:
+            ac = json.load(open(amb_cool_p)) or {}
+            amb_sms_hold = "eligible" in str(ac.get("reason") or "").lower() or int(ac.get("expires_at", 0) or 0) > 0
+        except Exception:
+            amb_sms_hold = True
+
+    studio_backlog = sig.get("studio_backlog") or {}
+    manual_unlocks = []
+    if amb_sms_hold:
+        manual_unlocks.append("Ambience >15m uploads waiting on YouTube SMS phone verification")
+    if not amb_primary_ready:
+        manual_unlocks.append("Run `python3.11 scripts/auth_channel.py --channel ambience_secondary --listen` (gives Ambience its own GCP Project 2)")
+    if not mob_primary_ready:
+        manual_unlocks.append("Run `python3.11 scripts/auth_channel.py --channel mobile_3 --listen` (gives Mobile its own GCP Project 3)")
+    if int(studio_backlog.get("pending_related_shorts", 0) or 0) > 0:
+        manual_unlocks.append(f"Link {studio_backlog.get('pending_related_shorts')} Shorts Related Videos via CDP 9224 once parent episodes publish")
+
+    # 5. Queued Packaging & Title Hygiene Audit
+    risk_words = ("lap dance", "strip club", "thong")
+    filler_phrases = ("walking along", "standing on", "cruising residential", "driving through town", "texting ")
+    packaging_flags = []
+    if os.path.exists(qdir):
+        for pf in sorted(_glob.glob(os.path.join(qdir, "package_*.json"))):
+            try:
+                pd = json.load(open(pf))
+                if pd.get("status") != "ready_for_upload":
+                    continue
+                tl = str(pd.get("title") or "")
+                tl_low = tl.lower()
+                for rw in risk_words:
+                    if rw in tl_low:
+                        packaging_flags.append(f"longform_policy_risk:{os.path.basename(pf)}:{rw}")
+            except Exception:
+                pass
+    if os.path.exists(sched_p):
+        try:
+            for sh in (json.load(open(sched_p)) or {}).get("scheduled_shorts", []):
+                if sh.get("status") != "ready_for_upload":
+                    continue
+                st_l = str(sh.get("title") or "").lower()
+                for fp in filler_phrases:
+                    if fp in st_l:
+                        packaging_flags.append(f"short_filler_title:{sh.get('file')}:{fp.strip()}")
+        except Exception:
+            pass
+
+    # 6. History persistence & week-over-week deltas
+    hist_path = os.path.join(bdir, "logs", "outside_perspective_history.json")
+    history = []
+    if os.path.exists(hist_path):
+        try:
+            loaded_h = json.load(open(hist_path))
+            if isinstance(loaded_h, list):
+                history = loaded_h
+        except Exception:
+            history = []
+
+    snap = {
+        "date": today_str,
+        "timestamp": now_iso,
+        "avg_30s_retention_pct": avg_30s,
+        "yt_search_avd_sec": yt_search_avd,
+        "subs_per_1k_views": subs_per_1k,
+        "ab_tests_active": ab_test_count,
+        "packaging_flag_count": len(packaging_flags),
+    }
+    prior = [h for h in history if isinstance(h, dict) and h.get("date") != today_str]
+    prev = prior[-1] if prior else None
+    deltas = {}
+    if prev:
+        if avg_30s is not None and prev.get("avg_30s_retention_pct") is not None:
+            deltas["avg_30s_retention_pct"] = round(avg_30s - float(prev["avg_30s_retention_pct"]), 1)
+        if prev.get("yt_search_avd_sec") is not None:
+            deltas["yt_search_avd_sec"] = yt_search_avd - int(prev["yt_search_avd_sec"])
+        if subs_per_1k is not None and prev.get("subs_per_1k_views") is not None:
+            deltas["subs_per_1k_views"] = round(subs_per_1k - float(prev["subs_per_1k_views"]), 2)
+
+    history = (prior + [snap])[-52:]
+    try:
+        os.makedirs(os.path.dirname(hist_path), exist_ok=True)
+        tmp_h = f"{hist_path}.tmp.{os.getpid()}"
+        with open(tmp_h, "w") as hf:
+            json.dump(history, hf, indent=2)
+        os.replace(tmp_h, hist_path)
+    except Exception:
+        pass
+
+    return {
+        "updated_at": now_iso,
+        "metrics": metrics,
+        "deltas_vs_prior": deltas,
+        "shorts_by_category": cat_agg,
+        "thumbnail_ab_tests_active": ab_test_count,
+        "thumbnail_ab_test_video_ids": ab_test_ids,
+        "ctr_watchdog_swaps_total": ctr_swaps,
+        "auth_split_status": {
+            "ambience_primary_p2": amb_primary_ready,
+            "mobile_primary_p3": mob_primary_ready,
+            "ambience_sms_verification_hold": amb_sms_hold,
+        },
+        "manual_unlocks": manual_unlocks,
+        "packaging_flags": packaging_flags,
+    }
+
+
 def write_channel_growth_signals_and_brief(report: dict, retention_curves: dict = None, peak_ny_hours: list = None) -> dict:
     """
     Persists closed-loop growth signals (`channel_growth_signals.json`) read by
@@ -1029,6 +1233,9 @@ def write_channel_growth_signals_and_brief(report: dict, retention_curves: dict 
         "analytics_v2_status": totals.get("api_status") or "ok",
         "series_needing_shorts": report.get("series_needing_shorts_coverage") or [],
     }
+    watchlist = build_outside_perspective_watchlist(report, signals=signals, base_dir=BASE_DIR)
+    signals["outside_perspective_watchlist"] = watchlist
+
     tmp_sig = f"{GROWTH_SIGNALS_FILE}.tmp.{os.getpid()}"
     with open(tmp_sig, "w") as sf:
         json.dump(signals, sf, indent=2)
@@ -1085,7 +1292,19 @@ def write_channel_growth_signals_and_brief(report: dict, retention_curves: dict 
         "## 5. Closed-Loop Pipeline Feedback Active",
         f"- Prioritized Winner Series (Shorts Scheduler): {', '.join(winner_series[:5]) or 'Standard order'}",
         f"- Adaptive Publish Peak Lead Hour: `{peaks[0]:02d}:00 America/New_York`",
+        "",
+        "## 6. Outside-Perspective Viewer & Strategist Watchlist",
+        f"- **30-Second Retention:** `{watchlist['metrics']['avg_30s_retention_pct']['current']}%` (baseline `25.2%` -> target `>= 45.0%`)",
+        f"- **YouTube Search AVD:** `{watchlist['metrics']['yt_search_avd_sec']['current']}s` (baseline `28s` -> target `>= 60s`)",
+        f"- **Subscriber Conversion:** `{watchlist['metrics']['subs_per_1k_views']['current']} subs/1k views` (baseline `0.86` -> target `>= 4.0`)",
+        f"- **Active Thumbnail Test & Compare A/B Runs:** `{watchlist['thumbnail_ab_tests_active']}` | **CTR Watchdog Swaps:** `{watchlist['ctr_watchdog_swaps_total']}`",
+        f"- **3-Project Auth Split Ready:** `ambience_P2={watchlist['auth_split_status']['ambience_primary_p2']}`, `mobile_P3={watchlist['auth_split_status']['mobile_primary_p3']}`, `ambience_sms_hold={watchlist['auth_split_status']['ambience_sms_verification_hold']}`",
+        f"- **Packaging / Title Flags:** `{len(watchlist['packaging_flags'])}` {watchlist['packaging_flags'][:5] if watchlist['packaging_flags'] else '(0 issues)'}",
     ])
+    if watchlist.get("manual_unlocks"):
+        brief_lines.append("- **Pending Manual Unlocks:**")
+        for mu in watchlist["manual_unlocks"]:
+            brief_lines.append(f"  - {mu}")
     brief_text = re.sub(r"(?i)\bwalk[- ]?throughs?\b", "Playthrough", "\n".join(brief_lines) + "\n")
     tmp_br = f"{WEEKLY_BRIEF_FILE}.tmp.{os.getpid()}"
     with open(tmp_br, "w") as bf:

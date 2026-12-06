@@ -24,6 +24,7 @@ All code, metadata, and agent workflows MUST adhere unconditionally to [CHANNEL_
   - Shorts: Strictly `18–30s` peak-first target (`45s` hard ceiling), 1080x1920 full-bleed, EBU R128 linear mastered, **2/day Shorts cadence per channel** (`17:00` and `23:30 UTC`) with independent schedules across **The Silent Game Archive** (`main`), **The Silent Ambience Archive** (`ambience`), and **The Silent Mobile Archive** (`mobile`), channel-specific playlist URLs, tags, localizations, pinned conversion comments, zero long-form timestamps.
   - Long-form pacing & Intelligent Cutting: **max 2 long-form/day per series** within independent `7/day` caps per channel (`channel_router.py`); story-aware `intelligent_cutter.py` preserves ALL mission chapters and dialogue/story travel while trimming silent non-mission filler and extracting standalone searchable highlights.
   - Never delete footage in `processed/` or `Unprocessed videos/` prior to **7 days post-release**.
+- **Outside-Perspective Viewer & Strategist Audit**: Always judge the channels as a cold YouTube viewer and strategist first, not just an engineer: audit `avg_30s_retention_pct` (`>= 45%` target vs `25.2%` baseline), `YT_SEARCH` AVD (`>= 60s` target vs `28s` baseline), `subs_per_1k_views` (`>= 4.0` target vs `0.86` baseline), active Thumbnail A/B winners, Shorts category retention, pure No-Commentary consistency, demonetization/policy title risks, and queue filler/spacing via `weekly_channel_brief.md` and `logs/outside_perspective_history.json`.
 
 ---
 

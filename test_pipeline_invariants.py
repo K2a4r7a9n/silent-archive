@@ -2093,6 +2093,77 @@ def run_all_invariant_checks() -> int:
 
     ok("Section 10 verified: Cross-Module AST Contracts (0 violations), Fail-Closed Allowlist, Default-ON Copyright Shield, Atomic Staging, 3-Channel Router, Story-Aware Intelligent Cutter, Thumbnail Showdown & Peak-First Shorts")
 
+    # --- 11. 3-GCP-Project Split + Smart Spillover & Outside-Perspective Watchdog Invariants ---
+    import tempfile as _tf_s11
+    from datetime import datetime as _dt_s11
+    from zoneinfo import ZoneInfo as _zi_s11
+    import quota_ledger as _ql_mod
+    import analytics_optimizer as _ao_s11
+
+    with _tf_s11.TemporaryDirectory() as _td_s11:
+        cfg_dir_s11 = os.path.join(_td_s11, "config")
+        os.makedirs(cfg_dir_s11, exist_ok=True)
+        cfg_p_s11 = os.path.join(cfg_dir_s11, "channels.json")
+        json.dump({
+            "channels": {
+                "main": {"channel_id": "UCMAIN", "tokens": ["token.json", "token_secondary.json", "token_3.json"], "enabled": True},
+                "ambience": {"channel_id": "UCAMB", "tokens": ["token_ambience_secondary.json", "token_ambience_3.json", "token_ambience.json"], "enabled": True},
+                "mobile": {"channel_id": "UCMOB", "tokens": ["token_mobile_3.json", "token_mobile_secondary.json", "token_mobile.json"], "enabled": True},
+            }
+        }, open(cfg_p_s11, "w"))
+        cid_map_s11 = {
+            "token.json": "CID_P1", "token_ambience.json": "CID_P1", "token_mobile.json": "CID_P1",
+            "token_ambience_secondary.json": "CID_P2", "token_secondary.json": "CID_P2", "token_mobile_secondary.json": "CID_P2",
+            "token_mobile_3.json": "CID_P3", "token_3.json": "CID_P3", "token_ambience_3.json": "CID_P3",
+        }
+        for tf_s, cid_s in cid_map_s11.items():
+            json.dump({"client_id": cid_s}, open(os.path.join(_td_s11, tf_s), "w"))
+        today_pt_s11 = _dt_s11.now(_zi_s11("America/Los_Angeles")).strftime("%Y-%m-%d")
+        led_p_s11 = os.path.join(_td_s11, "quota_ledger.json")
+        # P1 exhausted, P2 has 3000u (1 upload reserve for ambience if pending!), P3 has 5000u (mobile idle)
+        json.dump({
+            "date_pt": today_pt_s11,
+            "tokens": {
+                "token.json": {"units_used": 9500, "remaining": 500, "operations": []},
+                "token_ambience.json": {"units_used": 9500, "remaining": 500, "operations": []},
+                "token_mobile.json": {"units_used": 9500, "remaining": 500, "operations": []},
+                "token_ambience_secondary.json": {"units_used": 7000, "remaining": 3000, "operations": []},
+                "token_secondary.json": {"units_used": 7000, "remaining": 3000, "operations": []},
+                "token_mobile_secondary.json": {"units_used": 7000, "remaining": 3000, "operations": []},
+                "token_mobile_3.json": {"units_used": 5000, "remaining": 5000, "operations": []},
+                "token_3.json": {"units_used": 5000, "remaining": 5000, "operations": []},
+                "token_ambience_3.json": {"units_used": 5000, "remaining": 5000, "operations": []},
+            },
+        }, open(led_p_s11, "w"))
+
+        ql_s11 = _ql_mod.QuotaLedger(ledger_file=led_p_s11, base_dir=_td_s11)
+        # 1) Ambience picks its own P2 primary first
+        t_amb, r_amb = ql_s11.select_token_for_channel("ambience", "upload", config_path=cfg_p_s11, owner_has_pending_fn=lambda _: True)
+        if t_amb != "token_ambience_secondary.json" or r_amb != 3000:
+            fail(f"Ambience failed to prefer own P2 primary token: {(t_amb, r_amb)}")
+        # 2) Mobile picks its own P3 primary first
+        t_mob, r_mob = ql_s11.select_token_for_channel("mobile", "upload", config_path=cfg_p_s11, owner_has_pending_fn=lambda _: True)
+        if t_mob != "token_mobile_3.json" or r_mob != 5000:
+            fail(f"Mobile failed to prefer own P3 primary token: {(t_mob, r_mob)}")
+        # 3) Main (P1 exhausted) skips P2 (3000 - 1650 < 1650 reserve when ambience pending) & spills over to idle P3 (`token_3.json`)!
+        t_main, r_main = ql_s11.select_token_for_channel(
+            "main", "upload", config_path=cfg_p_s11,
+            owner_has_pending_fn=lambda owner_ch: owner_ch == "ambience",
+        )
+        if t_main != "token_3.json" or r_main != 5000:
+            fail(f"Main failed smart spillover (expected token_3.json skipping reserved P2): {(t_main, r_main)}")
+        # 4) Once ambience is idle too, Main CAN dip into P2 (`token_secondary.json`)
+        t_main_idle, _ = ql_s11.select_token_for_channel("main", "upload", config_path=cfg_p_s11, owner_has_pending_fn=lambda _: False)
+        if t_main_idle != "token_secondary.json":
+            fail(f"Main failed spillover into idle P2: {t_main_idle}")
+
+    rep_s11 = json.load(open(os.path.join(BASE_DIR, "analytics_performance_report.json")))
+    wl_s11 = _ao_s11.build_outside_perspective_watchlist(rep_s11, signals=json.load(open(os.path.join(BASE_DIR, "channel_growth_signals.json"))), base_dir=BASE_DIR)
+    for req_k in ("metrics", "shorts_by_category", "thumbnail_ab_tests_active", "auth_split_status", "packaging_flags"):
+        if req_k not in wl_s11:
+            fail(f"build_outside_perspective_watchlist missing '{req_k}'")
+    ok("Section 11 verified: 3-Project Split + Spillover OAuth Router & Outside-Perspective Growth Watchdog verified")
+
     print("\n" + "=" * 68)
     print(f"SILENT ARCHIVE INVARIANT SUITE: {len(passed)} PASSED | {len(failures)} FAILED")
     print("=" * 68)
