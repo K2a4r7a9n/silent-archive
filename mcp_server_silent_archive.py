@@ -251,6 +251,20 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
         "_meta": {"ui": {"visibility": ["app"]}},
     },
+    {
+        "name": "send_pipeline_alert",
+        "description": "Sends a zero-cost pipeline alert via macOS Notification Center (plus Discord/Telegram webhooks if configured in .env) and logs to logs/pipeline_alerts.jsonl.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "event_type": {"type": "string", "description": "Short alert event tag (e.g. copyright_claim, quota_wall, verification_gate)"},
+                "title": {"type": "string", "description": "Alert headline"},
+                "message": {"type": "string", "description": "Alert body text"},
+                "level": {"type": "string", "enum": ["info", "success", "warning", "error"], "description": "Alert severity (default: info)"},
+            },
+            "required": ["event_type", "title", "message"],
+        },
+    },
 ]
 
 DASHBOARD_URI = "ui://silent-archive/dashboard.html"
@@ -500,6 +514,15 @@ def handle_call_tool(name: str, args: dict):
 
     if name == "app_run_quick_audit":
         return _run_quick_dashboard_audit()
+
+    if name == "send_pipeline_alert":
+        from pipeline_alerts import send_pipeline_alert
+        return send_pipeline_alert(
+            event_type=str(args.get("event_type") or "pipeline_event"),
+            title=str(args.get("title") or "Pipeline Alert"),
+            message=str(args.get("message") or ""),
+            level=str(args.get("level") or "info"),
+        )
 
     raise ValueError(f"Unknown tool: {name}")
 
