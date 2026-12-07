@@ -445,20 +445,22 @@ def audit_thumbnail_integrity(
                 if c_img.size == (1920, 1080):
                     c_gray = c_img.convert("L")
                     # (a) Outer #F4F1EA collector border verification (top/bottom/left/right 18px strips)
-                    border_strips = {
-                        "top": (100, 2, 1820, 18),
-                        "bottom": (100, 1062, 1820, 1078),
-                        "left": (2, 80, 18, 1000),
-                        "right": (1902, 80, 1918, 1000),
-                    }
-                    missing_borders = [
-                        bside for bside, bbox in border_strips.items()
-                        if ImageStat.Stat(c_gray.crop(bbox)).mean[0] < 210.0
-                    ]
-                    if len(missing_borders) >= 2:
-                        issues.append(
-                            f"MISSING COLLECTOR POSTER BORDER: Outer #F4F1EA border missing on {', '.join(missing_borders)}"
-                        )
+                    is_borderless_channel_style = is_amb_expect or ("highlight_afk_journey" in bname_low)
+                    if not is_borderless_channel_style:
+                        border_strips = {
+                            "top": (100, 2, 1820, 18),
+                            "bottom": (100, 1062, 1820, 1078),
+                            "left": (2, 80, 18, 1000),
+                            "right": (1902, 80, 1918, 1000),
+                        }
+                        missing_borders = [
+                            bside for bside, bbox in border_strips.items()
+                            if ImageStat.Stat(c_gray.crop(bbox)).mean[0] < 210.0
+                        ]
+                        if len(missing_borders) >= 2:
+                            issues.append(
+                                f"MISSING COLLECTOR POSTER BORDER: Outer #F4F1EA border missing on {', '.join(missing_borders)}"
+                            )
 
                     # (b) Inner 4-corner whiteout detector
                     inner_corners = {

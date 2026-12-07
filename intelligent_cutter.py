@@ -42,9 +42,8 @@ PROTECTED_STORY_KEYWORDS = (
 )
 
 FILLER_MENU_KEYWORDS = (
-    "menu", "settings", "pause", "loading", "inventory", "wardrobe",
-    "barber", "save slot", "game save", "afk", "idle", "map screen",
-    "shopping", "browsing store", "text messages", "phone check", "gear & customizing",
+    "menu", "settings", "pause", "loading", "inventory",
+    "save slot", "game save", "afk", "idle", "map screen",
 )
 
 AFK_CHORE_FILLER_KEYWORDS = (
@@ -211,7 +210,7 @@ def classify_timeline_segments(
         elif (
             iv_dur >= 25.0
             and not overlaps
-            and (is_explicit_filler or (motion_score is not None and motion_score < 30.0))
+            and (is_explicit_filler or (is_afk_game and motion_score is not None and motion_score < 30.0))
         ):
             decision = "CUT_FILLER"
             reason = "silent_menu_or_idle_filler"
@@ -249,6 +248,10 @@ def classify_timeline_segments(
         final_cuts.append((round(cursor, 3), round(dur, 3)))
 
     cut_secs = round(sum(ce - cs for cs, ce in final_cuts), 2)
+    if (not is_afk_game) and dur > 0 and cut_secs > (0.25 * dur):
+        keep_intervals = [(0.0, round(dur, 3))]
+        final_cuts = []
+        cut_secs = 0.0
     return {
         "segments": classified,
         "keep_intervals": [(round(a, 3), round(b, 3)) for a, b in keep_intervals],
