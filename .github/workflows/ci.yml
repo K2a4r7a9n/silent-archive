@@ -49,6 +49,17 @@ jobs:
               if pat not in gi:
                   errors.append(f".gitignore missing secret exclusion: {pat}")
 
+          import json
+          hooks_p = os.path.join(".agents", "hooks.json")
+          if os.path.exists(hooks_p):
+              json.load(open(hooks_p, encoding="utf-8"))
+
+          if os.path.exists(os.path.join("scripts", "check_module_contracts.py")):
+              import subprocess
+              c_res = subprocess.run([sys.executable, os.path.join("scripts", "check_module_contracts.py")], capture_output=True, text=True)
+              if c_res.returncode != 0:
+                  errors.append(f"check_module_contracts.py failed: {c_res.stdout} {c_res.stderr}")
+
           if errors:
               for e in errors:
                   print("::error::" + e)

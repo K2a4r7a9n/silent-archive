@@ -112,6 +112,41 @@ def main() -> None:
         except Exception:
             pass
 
+    # Unpushed git commits count
+    try:
+        gr = subprocess.run(
+            ["git", "rev-list", "--count", "origin/main..HEAD"],
+            cwd=cwd, capture_output=True, text=True, timeout=2,
+        )
+        if gr.returncode == 0 and gr.stdout.strip().isdigit() and int(gr.stdout.strip()) > 0:
+            parts.append(f"GitUnpushed={int(gr.stdout.strip())}")
+    except Exception:
+        pass
+
+    # Queued ready_for_upload packages still carrying legacy broll_append outro
+    try:
+        uq_dir = os.path.join(cwd, "upload_queue")
+        if os.path.isdir(uq_dir):
+            broll_q = 0
+            for qfn in os.listdir(uq_dir):
+                if qfn.startswith("package_") and qfn.endswith(".json"):
+                    qd = json.load(open(os.path.join(uq_dir, qfn), "r", encoding="utf-8"))
+                    if qd.get("status") == "ready_for_upload" and qd.get("studio_outro_mode") == "broll_append":
+                        broll_q += 1
+            if broll_q > 0:
+                parts.append(f"BrollQueued={broll_q}")
+    except Exception:
+        pass
+
+    # Multi-channel OAuth token readiness summary
+    try:
+        tok_flags = []
+        for label, tf in (("main", "token_secondary.json"), ("amb", "token_ambience.json"), ("mob", "token_mobile.json")):
+            tok_flags.append(f"{label}:{'ok' if os.path.exists(os.path.join(cwd, tf)) else 'miss'}")
+        parts.append("Tokens(" + ",".join(tok_flags) + ")")
+    except Exception:
+        pass
+
     msg = "[Silent Archive Live Briefing] " + " | ".join(parts)
     print(json.dumps({
         "injectSteps": [

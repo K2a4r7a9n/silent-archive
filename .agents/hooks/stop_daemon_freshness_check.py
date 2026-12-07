@@ -56,6 +56,16 @@ def main() -> None:
         print(json.dumps({"decision": "allow"}))
         return
 
+    # Never block read-only or media subagents (they lack shell tools to run invariants or launchctl)
+    is_subagent = any(
+        payload.get(k)
+        for k in ("parentConversationId", "parent_conversation_id", "isSubagent", "is_subagent", "subagentType", "subagent_type")
+    )
+    role_hint = str(payload.get("agentType") or payload.get("role") or payload.get("agentRole") or "").lower()
+    if is_subagent or any(tok in role_hint for tok in ("image", "research", "browser", "subagent", "critic", "auditor", "reviewer")):
+        print(json.dumps({"decision": "allow"}))
+        return
+
     cwd = str(payload.get("cwd") or "")
     if not cwd or not os.path.isdir(cwd):
         print(json.dumps({"decision": "allow"}))

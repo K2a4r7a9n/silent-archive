@@ -1,29 +1,29 @@
 #!/opt/homebrew/bin/python3.11
 """
-Silent Archive Custom MCP Server (v2.0)
-=======================================
-Exposes Model Context Protocol (MCP) tools for The Silent Game Archive:
-- run_preflight_audit
-- inspect_video_stream
-- extract_game_ocr
-- critique_thumbnail
-- generate_social_package
-- heal_channel_discrepancies
-- check_shorts_cadence
-- audit_and_swap_ctr
-- dispatch_social_releases
-- get_quota_status
-- get_daemon_health
-- run_invariant_suite
-- get_weekly_analytics_brief
+Silent Archive Custom MCP Server (v3.0 + MCP App)
+=================================================
+Exposes Model Context Protocol (MCP) tools and an interactive SEP-1865 MCP App
+("Silent Archive Studio") for The Silent Game Archive:
+- open_channel_dashboard (MCP App UI)
+- fetch_live_channel_thumbnails
+- push_live_thumbnail
+- inspect_episode_tail_and_cuts
+- run_preflight_audit, inspect_video_stream, extract_game_ocr, critique_thumbnail
+- generate_social_package, heal_channel_discrepancies, check_shorts_cadence
+- audit_and_swap_ctr, dispatch_social_releases, get_quota_status
+- get_daemon_health, run_invariant_suite, get_weekly_analytics_brief
 - audit_workspace_customizations
 """
 
+import base64
 import importlib.util
+import io
 import json
 import os
 import subprocess
 import sys
+import time
+import urllib.request
 from datetime import datetime, timezone
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -177,7 +177,94 @@ TOOLS = [
             },
         },
     },
+    {
+        "name": "fetch_live_channel_thumbnails",
+        "description": "Fetches live YouTube thumbnails from Main, Ambience, or Mobile channel uploads/scheduled queue into a labeled contact sheet JPG.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "channel": {"type": "string", "enum": ["main", "ambience", "mobile"], "description": "Target channel key (default: main)"},
+                "max_items": {"type": "integer", "description": "Max recent/scheduled videos to inspect (default: 16)"},
+                "output_path": {"type": "string", "description": "Optional output JPG path (defaults to /tmp/sa_live_<channel>.jpg)"},
+            },
+        },
+    },
+    {
+        "name": "push_live_thumbnail",
+        "description": "Uploads a local 1920x1080 thumbnail onto a live/scheduled YouTube video via Data API first, with optional Chrome CDP 9224 A/B Test fallback.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "video_id": {"type": "string", "description": "11-char YouTube video ID"},
+                "thumbnail_path": {"type": "string", "description": "Path to local JPEG thumbnail"},
+                "channel": {"type": "string", "enum": ["main", "ambience", "mobile"], "description": "Channel key (default: main)"},
+                "allow_cdp_fallback": {"type": "boolean", "description": "Try Chrome CDP 9224 Studio upload if API fails (default: true)"},
+            },
+            "required": ["video_id", "thumbnail_path"],
+        },
+    },
+    {
+        "name": "inspect_episode_tail_and_cuts",
+        "description": "Inspects an episode's intelligent_cut_report, studio_outro_mode, ffprobe stream duration, last chapters, and extracts tail keyframes into a contact sheet.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "package_file": {"type": "string", "description": "Path to upload_queue/package_*.json"},
+                "sample_tail_sec": {"type": "integer", "description": "Seconds from end of video to sample frames from (default: 45)"},
+            },
+            "required": ["package_file"],
+        },
+    },
+    {
+        "name": "open_channel_dashboard",
+        "description": "Opens the interactive Silent Archive Studio 3-channel dashboard (thumbnails, schedules, daemon health, quotas, and one-click QA flagging).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "channel": {"type": "string", "enum": ["main", "ambience", "mobile"], "description": "Initial channel tab (default: main)"}
+            },
+        },
+        "_meta": {
+            "ui": {"resourceUri": "ui://silent-archive/dashboard.html"},
+            "com.google.antigravity/ui": {
+                "entrypoints": [
+                    {"type": "aux_pane", "title": "Silent Archive Studio"},
+                    {"type": "global", "title": "Silent Archive Studio"},
+                ]
+            },
+        },
+    },
+    {
+        "name": "app_get_dashboard_state",
+        "description": "App-only tool returning compact 3-channel state and thumbnail previews for Silent Archive Studio UI.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "channel": {"type": "string", "enum": ["main", "ambience", "mobile"]}
+            },
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "app_run_quick_audit",
+        "description": "App-only tool executing a fast non-destructive audit of daemon freshness, broll_append backlog, and thumbnails.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
 ]
+
+DASHBOARD_URI = "ui://silent-archive/dashboard.html"
+DASHBOARD_HTML_PATH = os.path.join(BASE_DIR, "mcp_app", "dist", "dashboard.html")
+CHANNEL_TOKEN_ORDER = {
+    "main": ["token_secondary.json", "token_3.json", "token.json"],
+    "ambience": ["token_ambience.json", "token_ambience_secondary.json", "token_ambience_3.json"],
+    "mobile": ["token_mobile.json", "token_mobile_secondary.json", "token_mobile_3.json"],
+}
+CHANNEL_NAMES = {
+    "main": "The Silent Game Archive",
+    "ambience": "The Silent Ambience Archive",
+    "mobile": "The Silent Mobile Archive",
+}
 
 
 def _get_daemon_health() -> dict:
@@ -387,7 +474,360 @@ def handle_call_tool(name: str, args: dict):
             write_report=bool(args.get("write_report", False)),
         )
 
+    if name == "fetch_live_channel_thumbnails":
+        return _fetch_live_channel_thumbnails(
+            channel=str(args.get("channel") or "main").lower(),
+            max_items=int(args.get("max_items") or 16),
+            output_path=str(args.get("output_path") or ""),
+        )
+
+    if name == "push_live_thumbnail":
+        return _push_live_thumbnail(
+            video_id=str(args.get("video_id") or "").strip(),
+            thumbnail_path=str(args.get("thumbnail_path") or "").strip(),
+            channel=str(args.get("channel") or "main").lower(),
+            allow_cdp_fallback=bool(args.get("allow_cdp_fallback", True)),
+        )
+
+    if name == "inspect_episode_tail_and_cuts":
+        return _inspect_episode_tail_and_cuts(
+            package_file=str(args.get("package_file") or "").strip(),
+            sample_tail_sec=int(args.get("sample_tail_sec") or 45),
+        )
+
+    if name in ("open_channel_dashboard", "app_get_dashboard_state"):
+        return _build_dashboard_state(channel=str(args.get("channel") or "main").lower())
+
+    if name == "app_run_quick_audit":
+        return _run_quick_dashboard_audit()
+
     raise ValueError(f"Unknown tool: {name}")
+
+
+def _get_youtube_service(channel: str):
+    """Build YouTube Data API service for the first existing OAuth token on channel."""
+    from google.oauth2.credentials import Credentials
+    from googleapiclient.discovery import build
+
+    for tok_name in CHANNEL_TOKEN_ORDER.get(channel, ["token_secondary.json"]):
+        tok_p = os.path.join(BASE_DIR, tok_name)
+        if os.path.exists(tok_p):
+            creds = Credentials.from_authorized_user_file(tok_p)
+            return build("youtube", "v3", credentials=creds), tok_name
+    raise FileNotFoundError(f"No OAuth token found for channel '{channel}'")
+
+
+def _fetch_live_channel_thumbnails(channel: str = "main", max_items: int = 16, output_path: str = "") -> dict:
+    """Download recent/scheduled live YouTube thumbnails for `channel` into a contact sheet JPG."""
+    from PIL import Image, ImageDraw
+
+    max_items = max(1, min(32, max_items))
+    yt, tok_used = _get_youtube_service(channel)
+    ch = yt.channels().list(part="contentDetails,snippet", mine=True).execute()
+    items_ch = ch.get("items") or []
+    if not items_ch:
+        return {"channel": channel, "error": "No channel returned for token", "token": tok_used}
+    uploads_pl = items_ch[0]["contentDetails"]["relatedPlaylists"]["uploads"]
+
+    vid_ids = []
+    next_tok = None
+    while len(vid_ids) < max_items:
+        pl_res = yt.playlistItems().list(
+            part="contentDetails", playlistId=uploads_pl, maxResults=min(50, max_items), pageToken=next_tok
+        ).execute()
+        vid_ids.extend(it["contentDetails"]["videoId"] for it in pl_res.get("items", []))
+        next_tok = pl_res.get("nextPageToken")
+        if not next_tok:
+            break
+    vid_ids = vid_ids[:max_items]
+
+    out_items = []
+    if vid_ids:
+        v_res = yt.videos().list(part="snippet,status", id=",".join(vid_ids)).execute()
+        for it in v_res.get("items", []):
+            thumbs = it.get("snippet", {}).get("thumbnails", {})
+            t_url = next((thumbs[k]["url"] for k in ("maxres", "standard", "high", "medium", "default") if k in thumbs), None)
+            st = it.get("status", {})
+            out_items.append({
+                "video_id": it["id"],
+                "title": it["snippet"].get("title", ""),
+                "privacy": st.get("privacyStatus"),
+                "publish_at": st.get("publishAt"),
+                "thumbnail_url": t_url,
+            })
+
+    out_jpg = output_path or f"/tmp/sa_live_{channel}.jpg"
+    cols, cw, ch_h = 4, 420, 275
+    rows = max(1, (len(out_items) + cols - 1) // cols)
+    sheet = Image.new("RGB", (cols * cw + 20, rows * ch_h + 20), (18, 20, 26))
+    draw = ImageDraw.Draw(sheet)
+    for idx, entry in enumerate(out_items):
+        r, c = divmod(idx, cols)
+        x0, y0 = 10 + c * cw, 10 + r * ch_h
+        if entry["thumbnail_url"]:
+            try:
+                req = urllib.request.Request(entry["thumbnail_url"], headers={"User-Agent": "Mozilla/5.0", "Cache-Control": "no-cache"})
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    im = Image.open(io.BytesIO(resp.read())).convert("RGB")
+                im.thumbnail((cw - 14, ch_h - 40), Image.Resampling.LANCZOS)
+                sheet.paste(im, (x0 + (cw - im.width) // 2, y0 + 4))
+            except Exception as err:
+                draw.text((x0 + 8, y0 + 18), f"ERR: {err}", fill=(255, 90, 90))
+        draw.text((x0 + 8, y0 + ch_h - 28), f"{entry['video_id']} | {entry['title'][:40]}", fill=(235, 235, 235))
+    sheet.save(out_jpg, "JPEG", quality=88)
+    return {"channel": channel, "token": tok_used, "count": len(out_items), "contact_sheet_path": out_jpg, "items": out_items}
+
+
+def _push_live_thumbnail(video_id: str, thumbnail_path: str, channel: str = "main", allow_cdp_fallback: bool = True) -> dict:
+    """Upload a local thumbnail via YouTube Data API, with optional Studio CDP 9224 fallback."""
+    from googleapiclient.http import MediaFileUpload
+
+    thumb_abs = thumbnail_path if os.path.isabs(thumbnail_path) else os.path.join(BASE_DIR, thumbnail_path)
+    if not os.path.exists(thumb_abs):
+        raise FileNotFoundError(f"Thumbnail not found: {thumb_abs}")
+
+    api_error = None
+    for tok_name in CHANNEL_TOKEN_ORDER.get(channel, ["token_secondary.json"]):
+        tok_p = os.path.join(BASE_DIR, tok_name)
+        if not os.path.exists(tok_p):
+            continue
+        try:
+            from google.oauth2.credentials import Credentials
+            from googleapiclient.discovery import build
+
+            yt = build("youtube", "v3", credentials=Credentials.from_authorized_user_file(tok_p))
+            res = yt.thumbnails().set(videoId=video_id, media_body=MediaFileUpload(thumb_abs, mimetype="image/jpeg")).execute()
+            return {"ok": True, "method": "data_api", "token": tok_name, "video_id": video_id, "items": len(res.get("items", []))}
+        except Exception as exc:
+            api_error = str(exc)
+            if "quotaExceeded" in api_error:
+                continue
+            break
+
+    if not allow_cdp_fallback:
+        return {"ok": False, "video_id": video_id, "error": api_error}
+
+    try:
+        from playwright.sync_api import sync_playwright
+
+        os.environ["NO_PROXY"] = "127.0.0.1,localhost"
+        with sync_playwright() as p:
+            browser = p.chromium.connect_over_cdp("http://127.0.0.1:9224")
+            page = browser.contexts[0].new_page()
+            try:
+                page.goto(f"https://studio.youtube.com/video/{video_id}/edit", wait_until="domcontentloaded", timeout=45000)
+                page.wait_for_selector("ytcp-video-thumbnail-editor", timeout=25000)
+                time.sleep(2.5)
+                ab_btn = page.locator("ytcp-video-thumbnail-editor button#preview-button[aria-label='A/B Testing']")
+                up_btn = page.locator("ytcp-video-thumbnail-editor button#preview-button[aria-label='Uploaded thumbnail']")
+                if ab_btn.count() and ab_btn.first.is_visible():
+                    ab_btn.first.scroll_into_view_if_needed()
+                    ab_btn.first.hover()
+                    time.sleep(0.6)
+                    page.locator("ytcp-video-thumbnail-editor button[aria-label='Options'], ytcp-video-thumbnail-editor ytcp-icon-button[aria-label='Options']").first.click(force=True)
+                    time.sleep(0.6)
+                    page.locator("tp-yt-paper-item:has-text('Upload file')").first.click()
+                    time.sleep(0.6)
+                    with page.expect_file_chooser(timeout=15000) as fc:
+                        page.locator("ytcp-button:has-text('Continue'), button:has-text('Continue')").first.click()
+                    fc.value.set_files(thumb_abs)
+                    method = "studio_cdp_ab_continue"
+                elif up_btn.count() and up_btn.first.is_visible():
+                    up_btn.first.scroll_into_view_if_needed()
+                    up_btn.first.hover()
+                    time.sleep(0.6)
+                    page.locator("ytcp-video-thumbnail-editor button[aria-label='Options'], ytcp-video-thumbnail-editor ytcp-icon-button[aria-label='Options']").first.click(force=True)
+                    time.sleep(0.6)
+                    with page.expect_file_chooser(timeout=15000) as fc:
+                        page.locator("tp-yt-paper-item:has-text('Change')").first.click()
+                    fc.value.set_files(thumb_abs)
+                    method = "studio_cdp_uploaded_change"
+                else:
+                    page.locator("ytcp-video-thumbnail-editor input#file-loader").first.set_input_files(thumb_abs)
+                    method = "studio_cdp_file_loader"
+
+                time.sleep(3.0)
+                save_btn = page.locator("ytcp-button#save")
+                for _ in range(20):
+                    if save_btn.get_attribute("disabled") is None and save_btn.get_attribute("aria-disabled") != "true":
+                        break
+                    time.sleep(0.5)
+                save_btn.click(timeout=10000)
+                save_done = False
+                for _ in range(30):
+                    if save_btn.get_attribute("disabled") is not None or save_btn.get_attribute("aria-disabled") == "true":
+                        save_done = True
+                        break
+                    time.sleep(0.5)
+                return {"ok": save_done, "method": method, "video_id": video_id, "api_error": api_error}
+            finally:
+                page.close()
+    except Exception as cdp_err:
+        return {"ok": False, "video_id": video_id, "api_error": api_error, "cdp_error": str(cdp_err)}
+
+
+def _inspect_episode_tail_and_cuts(package_file: str, sample_tail_sec: int = 45) -> dict:
+    """Return cut report, outro mode, ffprobe duration, last chapters, and tail frames sheet."""
+    from PIL import Image, ImageDraw
+
+    pkg_abs = package_file if os.path.isabs(package_file) else os.path.join(BASE_DIR, package_file)
+    if not os.path.exists(pkg_abs):
+        raise FileNotFoundError(f"Package not found: {pkg_abs}")
+    pkg = json.load(open(pkg_abs, "r", encoding="utf-8"))
+    vp = pkg.get("video_path") or pkg.get("video_file") or ""
+    ff_bin = "/opt/homebrew/bin/ffmpeg" if os.path.exists("/opt/homebrew/bin/ffmpeg") else "ffmpeg"
+    fp_bin = "/opt/homebrew/bin/ffprobe" if os.path.exists("/opt/homebrew/bin/ffprobe") else "ffprobe"
+
+    dur_sec = None
+    sheet_path = None
+    if vp and os.path.exists(vp):
+        pr = subprocess.run([fp_bin, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", vp], capture_output=True, text=True, timeout=10)
+        if pr.stdout.strip():
+            dur_sec = round(float(pr.stdout.strip()), 2)
+        if dur_sec and dur_sec > 15:
+            sample_tail_sec = max(12, min(90, sample_tail_sec))
+            start_t = max(0.0, dur_sec - sample_tail_sec)
+            step = max(4.0, sample_tail_sec / 8.0)
+            frames = []
+            cur_t = start_t
+            while cur_t < dur_sec - 0.5 and len(frames) < 8:
+                tmp_jpg = f"/tmp/sa_tail_{os.getpid()}_{len(frames)}.jpg"
+                subprocess.run([ff_bin, "-y", "-ss", str(round(cur_t, 2)), "-i", vp, "-vframes", "1", "-q:v", "5", tmp_jpg], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                if os.path.exists(tmp_jpg):
+                    frames.append((f"{int(cur_t//60):02d}:{int(cur_t%60):02d}", tmp_jpg))
+                cur_t += step
+            if frames:
+                cols, cw, ch_h = 4, 360, 230
+                rows = (len(frames) + cols - 1) // cols
+                sheet = Image.new("RGB", (cols * cw + 16, rows * ch_h + 16), (18, 20, 26))
+                draw = ImageDraw.Draw(sheet)
+                for idx, (lbl, fpath) in enumerate(frames):
+                    r, c = divmod(idx, cols)
+                    im = Image.open(fpath).convert("RGB")
+                    im.thumbnail((cw - 10, ch_h - 32), Image.Resampling.LANCZOS)
+                    sheet.paste(im, (8 + c * cw, 8 + r * ch_h))
+                    draw.text((12 + c * cw, 8 + r * ch_h + ch_h - 24), lbl, fill=(235, 235, 235))
+                    try:
+                        os.remove(fpath)
+                    except OSError:
+                        pass
+                sheet_path = f"/tmp/sa_tail_{os.path.basename(pkg_abs).replace('.json', '')}.jpg"
+                sheet.save(sheet_path, "JPEG", quality=85)
+
+    return {
+        "package_file": os.path.basename(pkg_abs),
+        "title": pkg.get("title"),
+        "status": pkg.get("status"),
+        "video_exists": bool(vp and os.path.exists(vp)),
+        "duration_sec": dur_sec,
+        "studio_intro_mode": pkg.get("studio_intro_mode"),
+        "studio_outro_mode": pkg.get("studio_outro_mode"),
+        "intelligent_cut_report": pkg.get("intelligent_cut_report"),
+        "last_3_chapters": (pkg.get("chapters") or [])[-3:],
+        "tail_contact_sheet_path": sheet_path,
+    }
+
+
+def _thumb_b64_preview(thumb_path: str) -> str:
+    """Return a compact base64 JPEG (224x126, q=62) so dashboard state stays well under 1 MiB."""
+    from PIL import Image
+
+    if not thumb_path or not os.path.exists(thumb_path):
+        return ""
+    try:
+        with Image.open(thumb_path) as im:
+            im = im.convert("RGB").resize((224, 126), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=62, optimize=True)
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return ""
+
+
+def _build_dashboard_state(channel: str = "main") -> dict:
+    """Build compact 3-channel dashboard snapshot (< 500 KB) for Silent Archive Studio UI."""
+    channel = channel if channel in CHANNEL_NAMES else "main"
+    dh = _get_daemon_health()
+    ledger = QuotaLedger().data
+    tokens = ledger.get("tokens") or {}
+
+    unpushed = 0
+    try:
+        gr = subprocess.run(["git", "rev-list", "--count", "origin/main..HEAD"], cwd=BASE_DIR, capture_output=True, text=True, timeout=3)
+        if gr.returncode == 0 and gr.stdout.strip().isdigit():
+            unpushed = int(gr.stdout.strip())
+    except Exception:
+        pass
+
+    q_dir = os.path.join(BASE_DIR, "upload_queue")
+    matched = []
+    ready_n = uploaded_n = broll_n = 0
+    if os.path.isdir(q_dir):
+        for qf in sorted(os.listdir(q_dir)):
+            if not (qf.startswith("package_") and qf.endswith(".json")):
+                continue
+            try:
+                qd = json.load(open(os.path.join(q_dir, qf), "r", encoding="utf-8"))
+            except Exception:
+                continue
+            st = qd.get("status", "")
+            if st in ("retired_rigid_supercut", "quarantined", "superseded"):
+                continue
+            ch_k = qd.get("target_channel_key") or ("ambience" if qd.get("is_ambiance") else ("mobile" if "afk" in qf.lower() else "main"))
+            if ch_k != channel:
+                continue
+            if st == "ready_for_upload":
+                ready_n += 1
+                if qd.get("studio_outro_mode") == "broll_append":
+                    broll_n += 1
+            elif st == "uploaded":
+                uploaded_n += 1
+            matched.append((0 if st == "ready_for_upload" else 1, str(qd.get("scheduled_time") or qf), qf, qd))
+
+    matched.sort(key=lambda x: (x[0], x[1]))
+    cards = []
+    for _, sched, qf, qd in matched[:12]:
+        tp = qd.get("thumbnail_path") or qd.get("thumbnail_file") or ""
+        icr = qd.get("intelligent_cut_report") or {}
+        cards.append({
+            "package_file": qf,
+            "title": qd.get("title") or qf,
+            "status": qd.get("status"),
+            "scheduled_time": qd.get("scheduled_time") or qd.get("scheduled_iso"),
+            "video_id": qd.get("uploaded_video_id") or qd.get("youtube_video_id") or qd.get("video_id"),
+            "outro_mode": qd.get("studio_outro_mode"),
+            "cut_seconds": float(icr.get("cut_seconds") or 0.0),
+            "thumb_kb": int(os.path.getsize(tp) // 1024) if tp and os.path.exists(tp) else 0,
+            "thumb_b64": _thumb_b64_preview(tp),
+        })
+
+    return {
+        "channel": channel,
+        "channel_name": CHANNEL_NAMES[channel],
+        "daemon": {
+            "pid": dh.get("daemon_pid"),
+            "stale_count": len(dh.get("stale_modules_newer_than_daemon") or []),
+            "unprocessed_count": (dh.get("heartbeat") or {}).get("unprocessed_count", 0),
+        },
+        "quota": tokens,
+        "gemini": dh.get("gemini_spend_today") or {},
+        "git_unpushed": unpushed,
+        "counts": {"total": len(matched), "ready": ready_n, "uploaded": uploaded_n, "broll_queued": broll_n},
+        "cards": cards,
+    }
+
+
+def _run_quick_dashboard_audit() -> dict:
+    """Fast non-destructive audit for MCP App UI button."""
+    issues = scan_local_environment(heal=False)
+    dh = _get_daemon_health()
+    stale = dh.get("stale_modules_newer_than_daemon") or []
+    summary = (
+        f"Daemon PID: {dh.get('daemon_pid')} | Stale modules: {len(stale)} {stale if stale else ''}\n"
+        f"Queued packages: {len(dh.get('queued_packages') or [])} | Quarantines: {dh.get('quarantine_counts')}\n"
+        f"Linter issues found: {len(issues)}"
+    )
+    return {"summary": summary, "issues_count": len(issues), "stale_modules": stale}
 
 
 def run_stdio_server() -> None:
@@ -414,25 +854,65 @@ def run_stdio_server() -> None:
                     "id": msg_id,
                     "result": {
                         "protocolVersion": "2024-11-05",
-                        "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "silent-archive", "version": "2.0.0"},
+                        "capabilities": {"tools": {}, "resources": {}},
+                        "serverInfo": {"name": "silent-archive", "version": "3.0.0"},
                     },
                 }
             elif method == "ping":
                 resp = {"jsonrpc": "2.0", "id": msg_id, "result": {}}
             elif method == "tools/list":
                 resp = {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}}
+            elif method == "resources/list":
+                resp = {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "resources": [
+                            {
+                                "uri": DASHBOARD_URI,
+                                "name": "Silent Archive Studio Dashboard",
+                                "description": "Interactive 3-channel thumbnail, queue, and health dashboard.",
+                                "mimeType": "text/html;profile=mcp-app",
+                                "_meta": {"ui": {"prefersBorder": False}},
+                            }
+                        ]
+                    },
+                }
+            elif method == "resources/read":
+                r_uri = (req.get("params") or {}).get("uri")
+                if r_uri != DASHBOARD_URI or not os.path.exists(DASHBOARD_HTML_PATH):
+                    resp = {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32002, "message": f"Resource not found: {r_uri}"}}
+                else:
+                    html_txt = open(DASHBOARD_HTML_PATH, "r", encoding="utf-8").read()
+                    resp = {
+                        "jsonrpc": "2.0",
+                        "id": msg_id,
+                        "result": {
+                            "contents": [
+                                {
+                                    "uri": DASHBOARD_URI,
+                                    "mimeType": "text/html;profile=mcp-app",
+                                    "text": html_txt,
+                                    "_meta": {"ui": {"prefersBorder": False}},
+                                }
+                            ]
+                        },
+                    }
             elif method == "tools/call":
                 params = req.get("params") or {}
                 t_name = params.get("name")
                 t_args = params.get("arguments") or {}
                 try:
                     res = handle_call_tool(t_name, t_args)
-                    resp = {
-                        "jsonrpc": "2.0",
-                        "id": msg_id,
-                        "result": {"content": [{"type": "text", "text": json.dumps(res, indent=2, default=str)}]},
-                    }
+                    text_payload = json.dumps(
+                        {k: v for k, v in res.items() if k != "cards"} if isinstance(res, dict) and t_name in ("open_channel_dashboard", "app_get_dashboard_state") else res,
+                        indent=2,
+                        default=str,
+                    )
+                    tool_res = {"content": [{"type": "text", "text": text_payload}]}
+                    if isinstance(res, dict):
+                        tool_res["structuredContent"] = res
+                    resp = {"jsonrpc": "2.0", "id": msg_id, "result": tool_res}
                 except Exception as tool_err:
                     resp = {
                         "jsonrpc": "2.0",

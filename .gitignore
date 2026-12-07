@@ -81,3 +81,6 @@ venv/
 remotion_studio/node_modules/
 remotion_studio/out/
 remotion_studio/.remotion/
+
+# === MCP App Frontend ===
+mcp_app/node_modules/

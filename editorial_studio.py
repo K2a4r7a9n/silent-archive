@@ -780,12 +780,46 @@ def find_studio_split_boundary(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def _snap_to_visual_shot_boundary(video_path: str, center_sec: float, dur: float, search_before: float = 3.5, search_after: float = 4.5) -> Optional[float]:
+    """Detect visual scene cuts near `center_sec` using PySceneDetect on a tiny 8s extract."""
+    start_s = max(5.0, round(center_sec - search_before, 2))
+    end_s = min(round(dur - 5.0, 2), round(center_sec + search_after, 2))
+    span = round(end_s - start_s, 2)
+    if span <= 1.0:
+        return None
+    tmp_dir = tempfile.mkdtemp(prefix="sa_shot_snap_")
+    try:
+        clip_p = os.path.join(tmp_dir, "window.mp4")
+        res = subprocess.run(
+            [_bin("ffmpeg"), "-y", "-hide_banner", "-loglevel", "error", "-ss", str(start_s), "-t", str(span), "-i", video_path, "-an", "-c:v", "libx264", "-preset", "ultrafast", "-vf", "scale=480:-2", clip_p],
+            capture_output=True, text=True, timeout=15,
+        )
+        if res.returncode != 0 or not os.path.exists(clip_p):
+            return None
+        from scenedetect import ContentDetector, SceneManager, open_video
+        video = open_video(clip_p)
+        sm = SceneManager()
+        sm.add_detector(ContentDetector(threshold=27.0))
+        sm.detect_scenes(video, show_progress=False)
+        scenes = sm.get_scene_list()
+        cuts = [round(start_s + float(sc_end.get_seconds()), 2) for _, sc_end in scenes[:-1] if 0.5 < float(sc_end.get_seconds()) < span - 0.5]
+        if cuts:
+            cuts.sort(key=lambda t: abs(t - center_sec))
+            return cuts[0]
+    except Exception:
+        return None
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return None
+
+
 def _snap_to_audio_valley_local(video_path: str, center_sec: float, dur: float, search_before: float = 3.0, search_after: float = 4.5) -> float:
     start_s = max(5.0, round(center_sec - search_before, 2))
     end_s = min(round(dur - 5.0, 2), round(center_sec + search_after, 2))
     span = round(end_s - start_s, 2)
     if span <= 0.5:
         return round(center_sec, 2)
+    shot_cut = _snap_to_visual_shot_boundary(video_path, center_sec, dur, search_before=search_before, search_after=search_after)
     try:
         res = subprocess.run(
             [
@@ -809,10 +843,16 @@ def _snap_to_audio_valley_local(video_path: str, center_sec: float, dur: float, 
                     mids.append(start_s + (last_st + min(s_en, last_st + 1.2)) / 2.0)
                     last_st = None
         if mids:
+            if shot_cut is not None:
+                near_shot = [m for m in mids if abs(m - shot_cut) <= 1.5]
+                if near_shot:
+                    return round(shot_cut, 2)
             mids.sort(key=lambda t: (0 if t >= center_sec - 0.5 else 1, abs(t - (center_sec + 1.0))))
             return round(mids[0], 2)
     except Exception:
         pass
+    if shot_cut is not None:
+        return round(shot_cut, 2)
     return round(center_sec, 2)
 
 

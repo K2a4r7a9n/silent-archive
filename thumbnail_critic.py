@@ -537,24 +537,26 @@ def audit_thumbnail_integrity(
             brief_l = str(art_director_brief or "").strip() or "(Not provided)"
             local_qa_prompt = (
                 "Inspect this YouTube Collector Poster artwork. Deterministic border and text OCR checks already ran separately — "
-                "focus ONLY on visual art authenticity and raw HUD clutter:\n"
+                "focus ONLY on visual art authenticity, raw HUD clutter, and anti-bland composition:\n"
                 f"- expected_game: '{expected_game}'\n"
                 f"- expected_part: '{expected_part}'\n"
                 f"- expected_subtitle: '{expected_subtitle}'\n"
                 f"- art_director_brief: {brief_l}\n"
                 f"- sample_chapters: {'; '.join(chap_lines_l) if chap_lines_l else '(none)'}\n\n"
-                "Evaluate 3 criteria:\n"
+                "Evaluate 5 criteria:\n"
                 "1. has_raw_hud_clutter (true/false): true ONLY if obvious gameplay UI overlays exist (minimap radar, GPS route arrows, health/ammo bars, dialogue subtitles, button prompts). Do NOT confuse painted watercolor scenes with HUD.\n"
                 "2. matches_expected_game (true/false): Art style, setting, and characters fit expected_game (no fantasy/medieval creatures inside modern grounded games like GTA).\n"
-                "3. scene_and_character_authentic (true/false): No broken/garbled anatomy, no game logo printed on a character's shirt/hat, no absurd out-of-context props.\n\n"
+                "3. scene_and_character_authentic (true/false): No broken/garbled anatomy, no game logo printed on a character's shirt/hat, no absurd out-of-context props.\n"
+                "4. is_bland_or_missing_hero (true/false): true ONLY if a gaming episode/highlight artwork is bland, muddy, an empty parked car, an empty hallway, or a tiny distant back-view silhouette lacking an expressive foreground hero character/subject.\n"
+                "5. art_richness_score (integer 1-10): vibrancy, multi-element depth, and Collector Poster quality.\n\n"
                 "Return ONLY valid JSON: "
                 "{\"has_raw_hud_clutter\": false, \"matches_expected_game\": true, \"scene_and_character_authentic\": true, "
-                "\"issues\": [], \"corrective_prompt_addition\": \"\"}"
+                "\"is_bland_or_missing_hero\": false, \"art_richness_score\": 8, \"issues\": [], \"corrective_prompt_addition\": \"\"}"
             )
             local_resp = generate_local_gemma4(
                 [lv_rgb, local_qa_prompt],
                 task="thumbnail_audit",
-                max_output_tokens=320,
+                max_output_tokens=360,
                 json_mode=True,
                 model=LOCAL_FAST_MODEL,
             )
@@ -563,10 +565,15 @@ def audit_thumbnail_integrity(
                 if m_lj:
                     vision_report = json.loads(m_lj.group(0))
                     vision_report["model_used"] = f"local:{local_resp.model}"
+                    bland_fail = (not is_amb_expect) and (
+                        bool(vision_report.get("is_bland_or_missing_hero", False))
+                        or (int(vision_report.get("art_richness_score") or 8) < 6)
+                    )
                     flags_failed_local = (
                         bool(vision_report.get("has_raw_hud_clutter", False))
                         or (vision_report.get("matches_expected_game", True) is False)
                         or (vision_report.get("scene_and_character_authentic", True) is False)
+                        or bland_fail
                     )
                     if flags_failed_local:
                         v_issues_l = vision_report.get("issues") or []
@@ -582,6 +589,8 @@ def audit_thumbnail_integrity(
                                 issues.append("VISION AUDITOR: Visual scene mismatch with expected game")
                             if vision_report.get("scene_and_character_authentic") is False:
                                 issues.append("VISION AUDITOR: Character or scene authenticity defect")
+                            if bland_fail:
+                                issues.append("VISION AUDITOR: Bland/empty composition lacking expressive foreground hero character")
                         corrective_prompt_addition = str(vision_report.get("corrective_prompt_addition") or "").strip()
         except Exception:
             pass
