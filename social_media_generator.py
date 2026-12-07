@@ -333,7 +333,8 @@ def build_dynamic_episode_tweet(
     highlights = highlights or []
     hl_pair = " & ".join(highlights[:2]) if len(highlights) >= 2 else (highlights[0] if highlights else subtitle)
     g_low = (game or "").lower()
-    p_idx = int(float(part or 1))
+    _m_p = re.search(r"\d+", str(part or "1"))
+    p_idx = int(_m_p.group(0)) if _m_p else 1
 
     custom_hook = str(cached_hook or "").strip()
 
